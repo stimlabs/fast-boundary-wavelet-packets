@@ -4,7 +4,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "fbwp"
-version = "0.1.0"
+version = "0.1.1"
 description = "High-performance C++ (LibTorch) implementation of the wavelet packet transform with special boundary filters for finite-domain, perfectly reconstructible multi-scale analysis."
 readme = "README.md"
 authors = [

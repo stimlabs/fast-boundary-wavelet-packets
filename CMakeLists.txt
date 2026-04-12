@@ -58,7 +58,7 @@ if(BUILD_PYTHON_BINDINGS)
     find_package(pybind11 REQUIRED)
     find_library(TORCH_PYTHON_LIBRARY torch_python PATHS "${TORCH_INSTALL_PREFIX}/lib" NO_DEFAULT_PATH)
 
-    pybind11_add_module(fbwp_python bindings/python_bindings.cpp)
+    pybind11_add_module(fbwp_python bindings/python_bindings.cpp bindings/torch_library.cpp)
     set_target_properties(fbwp_python PROPERTIES
         OUTPUT_NAME fbwp
         INSTALL_RPATH "$ORIGIN/torch/lib")
