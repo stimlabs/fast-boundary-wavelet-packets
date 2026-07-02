@@ -17,15 +17,17 @@ keywords = [
     "libtorch",
 ]
 license = { file = "LICENSE" }
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = ["torch>=2.10.0"]
 
 [project.optional-dependencies]
 dev = [
     "matplotlib>=3.10.8",
-    "scikit-build-core>=0.10",
+    "pip>=26.1.2",  # currently required for BUILD_PYTHON_BINDINGS=1 make build
     "ptwt>=1.0.1",
     "pybind11>=3.0.1",
+    "pywavelets>=1.9.0",
+    "scikit-build-core>=0.10",
 ]
 
 [tool.scikit-build]
