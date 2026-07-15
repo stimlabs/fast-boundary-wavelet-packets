@@ -2,7 +2,7 @@
 
 #include <array>
 
-#include <torch/torch.h>
+#include "stable_ops.hpp"
 
 #include "orthogonalize.hpp"
 #include "wavelet.hpp"
@@ -15,8 +15,8 @@ int64_t compute_max_level(int64_t signal_length, int64_t dec_len);
 /// Returns tensor with a new max_level dimension inserted at position `dim`.
 /// The analyzed dimension shifts to `dim + 1` (for inputs with ndim > 1).
 /// Example: input_signal [batch, N] with dim=-1 → [batch, max_level, N].
-torch::Tensor wavelet_packet_forward_1d(
-    torch::Tensor const& input_signal,
+torch::stable::Tensor wavelet_packet_forward_1d(
+    torch::stable::Tensor const& input_signal,
     Wavelet const& wavelet,
     int64_t dim = -1,
     int64_t max_level = -1,
@@ -24,8 +24,8 @@ torch::Tensor wavelet_packet_forward_1d(
 
 /// Inverse 1-D wavelet packet transform from leaf-level coefficients.
 /// leaf_coeffs has the same shape as the analyzed dimension of the input.
-torch::Tensor wavelet_packet_inverse_1d(
-    torch::Tensor const& leaf_coeffs,
+torch::stable::Tensor wavelet_packet_inverse_1d(
+    torch::stable::Tensor const& leaf_coeffs,
     Wavelet const& wavelet,
     int64_t dim = -1,
     int64_t max_level = -1,
@@ -34,8 +34,8 @@ torch::Tensor wavelet_packet_inverse_1d(
 /// Forward 2-D wavelet packet transform (separable).
 /// Returns tensor with a new max_level dimension inserted before the spatial dims.
 /// Example: input [batch, H, W] with dims=(-2,-1) → [batch, max_level, H, W].
-torch::Tensor wavelet_packet_forward_2d(
-    torch::Tensor const& input_signal,
+torch::stable::Tensor wavelet_packet_forward_2d(
+    torch::stable::Tensor const& input_signal,
     Wavelet const& wavelet,
     std::array<int64_t, 2> dims = {-2, -1},
     int64_t max_level = -1,
@@ -43,8 +43,8 @@ torch::Tensor wavelet_packet_forward_2d(
 
 /// Inverse 2-D wavelet packet transform from leaf-level coefficients (separable).
 /// leaf_coeffs has the same spatial shape [H, W] as the input.
-torch::Tensor wavelet_packet_inverse_2d(
-    torch::Tensor const& leaf_coeffs,
+torch::stable::Tensor wavelet_packet_inverse_2d(
+    torch::stable::Tensor const& leaf_coeffs,
     Wavelet const& wavelet,
     std::array<int64_t, 2> dims = {-2, -1},
     int64_t max_level = -1,
@@ -52,4 +52,4 @@ torch::Tensor wavelet_packet_inverse_2d(
 
 /// Permutation from natural to frequency (Gray code) subband order.
 /// Returns a 1-D int64 tensor of length 2^level.
-torch::Tensor natural_to_freq_permutation(int64_t level);
+torch::stable::Tensor natural_to_freq_permutation(int64_t level);

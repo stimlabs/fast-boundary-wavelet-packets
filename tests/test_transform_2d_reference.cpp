@@ -1,10 +1,14 @@
 #include "transform.hpp"
 #include "wavelet.hpp"
 #include "test_util.hpp"
+#include "stable_aten_bridge.hpp"
 
 #include <iostream>
 #include <string>
 #include <vector>
+
+using fbwp::bridge::to_stable;
+using fbwp::bridge::to_aten;
 
 static constexpr double TOL = 1e-7;
 
@@ -26,7 +30,8 @@ static void test_wpt_forward_2d(WPTestCase2D const& tc) {
     assert(signal.size(1) == tc.W);
 
     auto const w = make_wavelet(tc.wavelet_name);
-    auto result = wavelet_packet_forward_2d(signal, w, {-2, -1}, tc.max_level, tc.method);
+    auto result = to_aten(
+        wavelet_packet_forward_2d(to_stable(signal), w, {-2, -1}, tc.max_level, tc.method));
 
     for (int64_t level = 1; level <= tc.max_level; ++level) {
         auto ref = load_tensor(data_path(
@@ -52,9 +57,11 @@ static void test_wpt_roundtrip_2d(WPTestCase2D const& tc) {
 
     auto signal = load_tensor(data_path(tag + "_signal.pt"));
     auto const w = make_wavelet(tc.wavelet_name);
-    auto fwd = wavelet_packet_forward_2d(signal, w, {-2, -1}, tc.max_level, tc.method);
+    auto fwd = to_aten(
+        wavelet_packet_forward_2d(to_stable(signal), w, {-2, -1}, tc.max_level, tc.method));
     auto leaf = fwd.select(0, tc.max_level - 1);  // [H, W]
-    auto reconstructed = wavelet_packet_inverse_2d(leaf, w, {-2, -1}, tc.max_level, tc.method);
+    auto reconstructed = to_aten(
+        wavelet_packet_inverse_2d(to_stable(leaf), w, {-2, -1}, tc.max_level, tc.method));
 
     auto diff = (reconstructed - signal).abs().max().item<double>();
     if (diff > TOL) {

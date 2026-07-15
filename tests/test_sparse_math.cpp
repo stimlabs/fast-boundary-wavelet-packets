@@ -1,55 +1,43 @@
 #include "sparse_math.hpp"
 #include "wavelet.hpp"
+#include "stable_test_util.hpp"
 
 #include <cassert>
 #include <cmath>
 #include <iostream>
+#include <vector>
+
+namespace st = fbwp::stable;
+namespace ft = fbwp::test;
+using ScalarType = torch::headeronly::ScalarType;
 
 static constexpr double TOL = 1e-10;
-
-static void assert_near(double const a, double const b, char const* msg) {
-    if (std::abs(a - b) > TOL) {
-        std::cerr << msg << ": expected " << b << ", got " << a << std::endl;
-        assert(false);
-    }
-}
 
 // filter [1,2,3,4], input_length=8 → dense 8x8 with filter coefficients at
 // expected positions (sameshift, start_row=1).
 static void test_conv_matrix_structure() {
-    auto filter = torch::tensor({1.0, 2.0, 3.0, 4.0}, torch::kFloat64);
-    auto sparse = construct_conv_matrix(filter, 8);
-    auto dense = sparse.to_dense();
+    auto filter = ft::tensor1d({1.0, 2.0, 3.0, 4.0}, ScalarType::Double);
+    auto dense = st::to_dense(construct_conv_matrix(filter, 8));
 
     assert(dense.size(0) == 8);
     assert(dense.size(1) == 8);
 
-    // Expected dense matrix (sameshift with filter_length=4, start_row=1):
-    //   row 0: [2, 1, 0, 0, 0, 0, 0, 0]
-    //   row 1: [3, 2, 1, 0, 0, 0, 0, 0]
-    //   row 2: [4, 3, 2, 1, 0, 0, 0, 0]
-    //   row 3: [0, 4, 3, 2, 1, 0, 0, 0]
-    //   row 4: [0, 0, 4, 3, 2, 1, 0, 0]
-    //   row 5: [0, 0, 0, 4, 3, 2, 1, 0]
-    //   row 6: [0, 0, 0, 0, 4, 3, 2, 1]
-    //   row 7: [0, 0, 0, 0, 0, 4, 3, 2]
-    double expected[8][8] = {
-        {2, 1, 0, 0, 0, 0, 0, 0},
-        {3, 2, 1, 0, 0, 0, 0, 0},
-        {4, 3, 2, 1, 0, 0, 0, 0},
-        {0, 4, 3, 2, 1, 0, 0, 0},
-        {0, 0, 4, 3, 2, 1, 0, 0},
-        {0, 0, 0, 4, 3, 2, 1, 0},
-        {0, 0, 0, 0, 4, 3, 2, 1},
-        {0, 0, 0, 0, 0, 4, 3, 2},
-    };
+    // Expected dense matrix (sameshift with filter_length=4, start_row=1).
+    auto expected = ft::tensor2d(8, 8, {
+        2, 1, 0, 0, 0, 0, 0, 0,
+        3, 2, 1, 0, 0, 0, 0, 0,
+        4, 3, 2, 1, 0, 0, 0, 0,
+        0, 4, 3, 2, 1, 0, 0, 0,
+        0, 0, 4, 3, 2, 1, 0, 0,
+        0, 0, 0, 4, 3, 2, 1, 0,
+        0, 0, 0, 0, 4, 3, 2, 1,
+        0, 0, 0, 0, 0, 4, 3, 2,
+    }, ScalarType::Double);
 
-    auto acc = dense.accessor<double, 2>();
-    for (int r = 0; r < 8; ++r) {
-        for (int c = 0; c < 8; ++c) {
-            auto msg = "matrix[" + std::to_string(r) + "][" + std::to_string(c) + "]";
-            assert_near(acc[r][c], expected[r][c], msg.c_str());
-        }
+    auto diff = ft::max_abs_diff(dense, expected);
+    if (diff > TOL) {
+        std::cerr << "conv matrix structure max diff = " << diff << std::endl;
+        assert(false);
     }
     std::cout << "  test_conv_matrix_structure passed." << std::endl;
 }
@@ -59,8 +47,9 @@ static void test_conv_matrix_square() {
     int64_t const filter_lengths[] = {2, 3, 4, 6, 8};
     int64_t const input_lengths[] = {4, 8, 16, 32};
 
+    uint64_t seed = 1;
     for (auto fl : filter_lengths) {
-        auto filter = torch::randn({fl}, torch::kFloat64);
+        auto filter = ft::make_signal({fl}, seed++);  // values irrelevant here
         for (auto il : input_lengths) {
             auto sparse = construct_conv_matrix(filter, il);
             assert(sparse.size(0) == il);
@@ -72,26 +61,23 @@ static void test_conv_matrix_square() {
 
 // Strided version with stride=2 selects rows 1, 3, 5, ... of the full matrix.
 static void test_strided_conv_matrix_selects_odd_rows() {
-    auto filter = torch::tensor({1.0, 2.0, 3.0, 4.0}, torch::kFloat64);
+    auto filter = ft::tensor1d({1.0, 2.0, 3.0, 4.0}, ScalarType::Double);
     int64_t const n = 8;
 
-    auto full = construct_conv_matrix(filter, n).to_dense();
-    auto strided = construct_strided_conv_matrix(filter, n, 2).to_dense();
+    auto full = st::to_dense(construct_conv_matrix(filter, n));
+    auto strided = st::to_dense(construct_strided_conv_matrix(filter, n, 2));
 
-    // Should have n/2 = 4 rows
-    assert(strided.size(0) == n / 2);
+    assert(strided.size(0) == n / 2);  // 4 rows
     assert(strided.size(1) == n);
 
-    auto full_acc = full.accessor<double, 2>();
-    auto str_acc = strided.accessor<double, 2>();
+    // Rows 1, 3, 5, 7 of the full matrix should equal the strided rows.
+    auto odd_rows = st::tensor(std::vector<int64_t>{1, 3, 5, 7}, ft::cpu());
+    auto selected = st::index_select(full, 0, odd_rows);
 
-    for (int64_t i = 0; i < n / 2; ++i) {
-        int64_t const full_row = 1 + i * 2;  // rows 1, 3, 5, 7
-        for (int64_t c = 0; c < n; ++c) {
-            auto msg = "strided[" + std::to_string(i) + "][" + std::to_string(c) + "]"
-                       + " vs full[" + std::to_string(full_row) + "][" + std::to_string(c) + "]";
-            assert_near(str_acc[i][c], full_acc[full_row][c], msg.c_str());
-        }
+    auto diff = ft::max_abs_diff(strided, selected);
+    if (diff > TOL) {
+        std::cerr << "strided rows != odd rows of full, max diff = " << diff << std::endl;
+        assert(false);
     }
     std::cout << "  test_strided_conv_matrix_selects_odd_rows passed." << std::endl;
 }
@@ -101,20 +87,20 @@ static void test_strided_haar_orthogonality() {
     auto const w = make_wavelet("haar");
     int64_t const n = 8;
 
-    auto lo = torch::tensor(w.dec_lo, torch::kFloat64);
-    auto hi = torch::tensor(w.dec_hi, torch::kFloat64);
+    auto lo = ft::tensor1d(w.dec_lo, ScalarType::Double);
+    auto hi = ft::tensor1d(w.dec_hi, ScalarType::Double);
 
-    auto a_lo = construct_strided_conv_matrix(lo, n, 2).to_dense();
-    auto a_hi = construct_strided_conv_matrix(hi, n, 2).to_dense();
+    auto a_lo = st::to_dense(construct_strided_conv_matrix(lo, n, 2));
+    auto a_hi = st::to_dense(construct_strided_conv_matrix(hi, n, 2));
 
     // Stack vertically: A is (n, n)
-    auto a = torch::cat({a_lo, a_hi}, /*dim=*/0);
+    auto a = st::cat({a_lo, a_hi}, /*dim=*/0);
     assert(a.size(0) == n);
     assert(a.size(1) == n);
 
-    auto aat = torch::mm(a, a.t());
-    auto eye = torch::eye(n, torch::kFloat64);
-    auto diff = (aat - eye).abs().max().item<double>();
+    auto aat = st::mm(a, st::transpose(a, 0, 1));
+    auto eye = ft::eye(n, ScalarType::Double);
+    auto diff = ft::max_abs_diff(aat, eye);
 
     if (diff > TOL) {
         std::cerr << "A @ A^T not identity, max diff = " << diff << std::endl;
