@@ -12,9 +12,8 @@ namespace fbwp_bindings {
 
 // Canonical stable-ABI wrappers. They take and return torch::stable::Tensor and
 // translate the string/int arguments the Python entry points use into the
-// library's Wavelet / OrthMethod types. The STABLE_TORCH_LIBRARY registration
-// boxes these directly; the pybind path calls them through an aten<->stable
-// bridge (bindings/aten_bridge.hpp).
+// library's Wavelet / OrthMethod types. The STABLE_TORCH_LIBRARY registration in
+// torch_library.cpp boxes these directly.
 //
 // String args are std::string_view so TORCH_BOX can unbox the schema `str` type
 // (it maps std::string_view -> std::string); `int[]` unboxes to std::vector.

@@ -8,7 +8,7 @@ REFERENCE_URL := https://github.com/v0lta/PyTorch-Wavelet-Toolbox.git
 
 ifdef BUILD_PYTHON_BINDINGS
 	# Python bindings (opt-in): make build BUILD_PYTHON_BINDINGS=1
-	# CMake auto-detects Python, Torch, and pybind11 from the active venv.
+	# CMake auto-detects Torch from the active venv.
     CMAKE_EXTRA_FLAGS := -DBUILD_PYTHON_BINDINGS=ON
 else
 	TORCH_DIR         ?= $(error Set TORCH_DIR to <libtorch>/share/cmake/Torch, e.g. make build TORCH_DIR=/opt/libtorch/share/cmake/Torch)
@@ -58,9 +58,10 @@ setup-python:
 # ---------- Build ---------------------------------------------------
 
 ## Configure and build the C++ project with CMake.
-## When BUILD_PYTHON_BINDINGS=1, also installs the .so symlink and .pyi stub
-## into the active virtualenv's site-packages so `import fbwp` works everywhere.
-## Python deps (torch, pybind11) must be installed before CMake can find them.
+## When BUILD_PYTHON_BINDINGS=1, also assembles the fbwp package into the active
+## virtualenv's site-packages (the Python shim plus a symlink to the freshly
+## built operator library) so `import fbwp` works. torch must be installed before
+## CMake can find its headers.
 ifdef BUILD_PYTHON_BINDINGS
 build: setup-python
 else
@@ -72,10 +73,11 @@ endif
 	cmake --build $(BUILD_DIR) --config $(BUILD_TYPE) -j
 ifdef BUILD_PYTHON_BINDINGS
 	@SITE_PKG=$$(python -c "import sysconfig; print(sysconfig.get_path('purelib'))") && \
-		SO=$$(ls $(BUILD_DIR)/fbwp.cpython-*.so 2>/dev/null | head -1) && \
-		ln -sfn "$$(realpath $$SO)" "$$SITE_PKG/$$(basename $$SO)" && \
-		cp stubs/fbwp.pyi "$$SITE_PKG/fbwp.pyi" && \
-		echo "Installed fbwp into $$SITE_PKG"
+		SO=$$(ls $(BUILD_DIR)/libfbwp_ops*.so 2>/dev/null | head -1) && \
+		mkdir -p "$$SITE_PKG/fbwp" && \
+		ln -sfn "$$(realpath $$SO)" "$$SITE_PKG/fbwp/$$(basename $$SO)" && \
+		cp python/fbwp/__init__.py python/fbwp/__init__.pyi python/fbwp/py.typed "$$SITE_PKG/fbwp/" && \
+		echo "Installed fbwp into $$SITE_PKG/fbwp"
 endif
 
 # ---------- Test ----------------------------------------------------

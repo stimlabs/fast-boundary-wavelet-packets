@@ -1,10 +1,17 @@
+# torch is a build dependency for its HEADERS ONLY. The op library is compiled
+# against the LibTorch stable ABI and links no libtorch, so the build never runs
+# find_package(Torch) / CUDA detection and never links a torch variant. That is
+# why a CUDA-by-default torch landing in the isolated build env is harmless: it
+# supplies identical stable-ABI headers across variants, and the resulting wheel
+# carries no CPU/CUDA weld (the consuming project picks the runtime torch).
+# pybind11 is gone: the op library registers with the dispatcher directly.
 [build-system]
-requires = ["scikit-build-core>=0.10", "pybind11>=3.0.1", "torch>=2.10.0"]
+requires = ["scikit-build-core>=0.10", "torch>=2.10.0"]
 build-backend = "scikit_build_core.build"
 
 [project]
 name = "fbwp"
-version = "0.1.1"
+version = "0.2.0"
 description = "High-performance C++ (LibTorch) implementation of the wavelet packet transform with special boundary filters for finite-domain, perfectly reconstructible multi-scale analysis."
 readme = "README.md"
 authors = [
@@ -23,12 +30,28 @@ dependencies = ["torch>=2.10.0"]
 [project.optional-dependencies]
 dev = [
     "matplotlib>=3.10.8",
-    "pip>=26.1.2",  # currently required for BUILD_PYTHON_BINDINGS=1 make build
     "ptwt>=1.0.1",
-    "pybind11>=3.0.1",
     "pywavelets>=1.9.0",
     "scikit-build-core>=0.10",
 ]
 
 [tool.scikit-build]
 cmake.define.BUILD_PYTHON_BINDINGS = "ON"
+# The wheel is just the op library plus the Python shim; the C++ test
+# executables (which would need to link full libtorch) are not part of it.
+cmake.define.FBWP_BUILD_TESTS = "OFF"
+wheel.packages = ["python/fbwp"]
+
+# Route torch to the CPU wheel index. The build needs torch's headers only
+# (identical across variants), so the small CPU wheel is preferred over the
+# multi-GB CUDA default. uv provisions build environments from the *root*
+# project's index configuration, so this applies when fbwp is the project being
+# built (uv build / uv sync / CI in this repo). It does NOT reach a consumer's
+# build env when fbwp is added as a dependency.
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true

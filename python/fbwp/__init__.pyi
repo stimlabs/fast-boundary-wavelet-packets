@@ -1,4 +1,4 @@
-"""Type stubs for the fbwp C++ extension module."""
+"""Type stubs for the fbwp operator-library wrappers."""
 
 import torch
 
