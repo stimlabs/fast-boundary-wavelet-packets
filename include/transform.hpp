@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <vector>
 
 #include "stable_ops.hpp"
 
@@ -51,5 +52,6 @@ torch::stable::Tensor wavelet_packet_inverse_2d(
     OrthMethod orth_method = OrthMethod::qr);
 
 /// Permutation from natural to frequency (Gray code) subband order.
-/// Returns a 1-D int64 tensor of length 2^level.
-torch::stable::Tensor natural_to_freq_permutation(int64_t level);
+/// Returns a host-side index vector of length 2^level (permutations are
+/// built and consumed on the host; they never need to be tensors).
+std::vector<int64_t> natural_to_freq_permutation(int64_t level);

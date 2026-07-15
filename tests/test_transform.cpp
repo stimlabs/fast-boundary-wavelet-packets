@@ -377,7 +377,7 @@ static void test_invalid_signal_too_short() {
 // --- Natural to freq permutation tests ---
 
 static void test_natural_to_freq_level1() {
-    auto perm = st::to_int64_host(natural_to_freq_permutation(1));
+    auto perm = natural_to_freq_permutation(1);
     std::vector<int64_t> const expected = {0, 1};
     assert(perm == expected);
     std::cout << "  test_natural_to_freq_level1 passed." << std::endl;
@@ -385,7 +385,7 @@ static void test_natural_to_freq_level1() {
 
 static void test_natural_to_freq_level2() {
     // Gray code order for level 2: aa(0), ad(1), dd(3), da(2)
-    auto perm = st::to_int64_host(natural_to_freq_permutation(2));
+    auto perm = natural_to_freq_permutation(2);
     std::vector<int64_t> const expected = {0, 1, 3, 2};
     assert(perm == expected);
     std::cout << "  test_natural_to_freq_level2 passed." << std::endl;
@@ -394,7 +394,7 @@ static void test_natural_to_freq_level2() {
 static void test_natural_to_freq_level3() {
     // Gray code order for level 3:
     // aaa(0), aad(1), add(3), ada(2), dda(6), ddd(7), dad(5), daa(4)
-    auto perm = st::to_int64_host(natural_to_freq_permutation(3));
+    auto perm = natural_to_freq_permutation(3);
     std::vector<int64_t> const expected = {0, 1, 3, 2, 6, 7, 5, 4};
     assert(perm == expected);
     std::cout << "  test_natural_to_freq_level3 passed." << std::endl;

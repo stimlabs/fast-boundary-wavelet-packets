@@ -98,7 +98,6 @@ Tensor orth_by_gram_schmidt(
     }
 
     int64_t const num_rows = matrix.size(0);
-    int64_t const num_cols = matrix.size(1);
     auto const device = matrix.device();
     auto const dtype = matrix.scalar_type();
     auto const boundary_idx = st::to_int64_host(boundary_rows);
@@ -115,12 +114,10 @@ Tensor orth_by_gram_schmidt(
             sel_indices, st::ones({1}, dtype, device), {1, num_rows});
         auto current_row = st::mm(selection, result);  // sparse [1, N]
 
-        // Accumulate projections onto all previously processed boundary rows.
-        auto projection_sum = st::sparse_coo_tensor(
-            st::empty({2, 0}, ScalarType::Long, device),
-            st::empty({0}, dtype, device),
-            {1, num_cols});
-
+        // Collect projections onto all previously processed boundary rows.
+        // Inner products stay on the device as 1-element values tensors; the
+        // nnz check reads only host-side metadata, so nothing synchronizes.
+        std::vector<Tensor> projections;
         for (int64_t processed_row_idx : processed_rows) {
             // Extract the already-orthogonalized row
             auto done_sel_indices = st::stack({
@@ -132,18 +129,25 @@ Tensor orth_by_gram_schmidt(
 
             // Inner product: <current_row, done_row> = current_row @ done_row^T
             auto inner_product = st::coalesce(st::mm(current_row, st::transpose(done_row, 0, 1)));
-            double scalar = 0.0;
             if (st::sparse_values(inner_product).numel() > 0) {
-                scalar = st::item_double(st::sparse_values(inner_product));
+                projections.push_back(
+                    st::sparse_scale(done_row, st::sparse_values(inner_product)));
             }
-            projection_sum = st::sparse_add(projection_sum, st::sparse_scale(done_row, scalar));
         }
 
-        // Orthogonalize (subtract projections) and normalize to unit length.
-        auto orthogonal = st::coalesce(st::to_sparse(
-            st::sub(st::to_dense(current_row), st::to_dense(projection_sum))));
-        auto length = st::item_double(st::native_norm(st::sparse_values(orthogonal)));
-        auto orthonormal = st::coalesce(st::sparse_scale(orthogonal, 1.0 / length));
+        // Orthogonalize (subtract the projections, summed with one coalesce)
+        // and normalize to unit length with a device-resident norm.
+        auto orthogonal = st::coalesce(current_row);
+        if (!projections.empty()) {
+            auto projection_sum = st::sparse_sum(projections);
+            orthogonal = st::coalesce(st::to_sparse(
+                st::sub(st::to_dense(current_row), st::to_dense(projection_sum))));
+        }
+        auto length = st::native_norm(st::sparse_values(orthogonal));  // 0-dim
+        auto orthonormal = st::coalesce(st::sparse_coo_tensor(
+            st::sparse_indices(orthogonal),
+            st::div(st::sparse_values(orthogonal), length),
+            orthogonal.sizes()));
 
         result = sparse_replace_row(result, row_idx, orthonormal);
         processed_rows.push_back(row_idx);
