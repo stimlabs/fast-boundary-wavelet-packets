@@ -117,17 +117,11 @@ inline Tensor scalar_like(Tensor const& self, double value) {
 // ---------------------------------------------------------------------------
 
 // torch::ones / torch::zeros have no stable wrapper; both are `full`.
-inline Tensor full(IntArrayRef size, double fill_value, ScalarType dtype, Device device) {
-    return torch::stable::full(size, fill_value, dtype, std::nullopt, device);
-}
 inline Tensor ones(IntArrayRef size, ScalarType dtype, Device device) {
     return torch::stable::full(size, 1.0, dtype, std::nullopt, device);
 }
 inline Tensor zeros(IntArrayRef size, ScalarType dtype, Device device) {
     return torch::stable::full(size, 0.0, dtype, std::nullopt, device);
-}
-inline Tensor empty(IntArrayRef size, ScalarType dtype, Device device) {
-    return torch::stable::empty(size, dtype, std::nullopt, device);
 }
 inline Tensor empty_like(Tensor const& self) {
     return torch::stable::empty_like(self);
@@ -140,16 +134,16 @@ inline Tensor empty_like(Tensor const& self) {
 // must describe where the memory actually lives. 1-D result; reshape at the
 // call site if needed.
 inline Tensor tensor(std::vector<int64_t> const& data, Device device) {
-    int64_t const n = static_cast<int64_t>(data.size());
-    Tensor view = torch::stable::from_blob(
+    auto const n = static_cast<int64_t>(data.size());
+    Tensor const view = torch::stable::from_blob(
         const_cast<int64_t*>(data.data()), IntArrayRef{n}, IntArrayRef{1},
         Device(ho::DeviceType::CPU), ScalarType::Long);
     return torch::stable::to(view, ScalarType::Long, std::nullopt, device,
                              std::nullopt, /*non_blocking=*/false, /*copy=*/true);
 }
 inline Tensor tensor(std::vector<double> const& data, ScalarType dtype, Device device) {
-    int64_t const n = static_cast<int64_t>(data.size());
-    Tensor view = torch::stable::from_blob(
+    auto const n = static_cast<int64_t>(data.size());
+    Tensor const view = torch::stable::from_blob(
         const_cast<double*>(data.data()), IntArrayRef{n}, IntArrayRef{1},
         Device(ho::DeviceType::CPU), ScalarType::Double);
     return torch::stable::to(view, dtype, std::nullopt, device,
@@ -173,7 +167,7 @@ inline Tensor arange(int64_t start, int64_t end, int64_t step,
                                       ScalarType::Long, std::nullopt, device);
     if (n > 0) {
         Tensor first = torch::stable::narrow(seed, 0, 0, 1);  // view of element 0
-        Tensor start0d = torch::stable::full(IntArrayRef{1}, static_cast<double>(start),
+        Tensor const start0d = torch::stable::full(IntArrayRef{1}, static_cast<double>(start),
                                              ScalarType::Long, std::nullopt, device);
         torch::stable::copy_(first, start0d);                 // seed[0] = start
     }
@@ -194,7 +188,7 @@ inline Tensor mm(Tensor const& self, Tensor const& mat2) {
 
 // torch::linalg_qr -> two returns (Q, R).
 inline std::pair<Tensor, Tensor> linalg_qr(Tensor const& a,
-                                           std::string mode = "reduced") {
+                                           std::string const& mode = "reduced") {
     auto stack = pack(a, mode);
     call("aten::linalg_qr", "", stack);
     return {sd::to<Tensor>(stack[0]), sd::to<Tensor>(stack[1])};
@@ -205,6 +199,9 @@ inline std::pair<Tensor, Tensor> linalg_qr(Tensor const& a,
 // sqrt(sum(self*self)). mul.Tensor / sqrt / sum all avoid Scalar args.
 inline Tensor mul(Tensor const& a, Tensor const& b) {
     return call1("aten::mul", "Tensor", pack(a, b));
+}
+inline Tensor div(Tensor const& a, Tensor const& b) {
+    return call1("aten::div", "Tensor", pack(a, b));
 }
 inline Tensor sqrt(Tensor const& self) {
     return call1("aten::sqrt", "", pack(self));
@@ -248,14 +245,11 @@ inline Tensor contiguous(Tensor const& self) {
 inline Tensor unsqueeze(Tensor const& self, int64_t dim) {
     return torch::stable::unsqueeze(self, dim);
 }
-inline Tensor clone(Tensor const& self) { return torch::stable::clone(self); }
 
 inline Tensor transpose(Tensor const& x, int64_t dim0, int64_t dim1) {
     return torch::stable::transpose(x, dim0, dim1);
 }
 
-// tensor[i] along dim -> select; narrow/zero_ pass through to ops.h wrappers.
-// narrow returns a view that aliases self's storage (writes through it).
 inline Tensor select(Tensor const& self, int64_t dim, int64_t index) {
     return torch::stable::select(self, dim, index);
 }
@@ -298,6 +292,13 @@ inline Tensor cat(std::vector<Tensor> const& tensors, int64_t dim = 0) {
     return call1("aten::cat", "", pack(tensors, dim));
 }
 
+// torch::Tensor::repeat (tile self along each dim). The schema arg is
+// SymInt[], which packs as a plain int list -- same mechanism the reshape
+// wrapper relies on.
+inline Tensor repeat(Tensor const& self, IntArrayRef repeats) {
+    return call1("aten::repeat", "", pack(self, repeats));
+}
+
 // ---------------------------------------------------------------------------
 // 3. Data movement / in-place / indexing
 // ---------------------------------------------------------------------------
@@ -306,13 +307,6 @@ inline Tensor copy_(Tensor& self, Tensor const& src) {
     return torch::stable::copy_(self, src);
 }
 
-// inv.scatter_(dim, index, src) -> aten::scatter_.src (in place; returns self).
-inline Tensor scatter_(Tensor& self, int64_t dim, Tensor const& index,
-                       Tensor const& src) {
-    auto stack = pack(self, dim, index, src);
-    call("aten::scatter_", "src", stack);
-    return sd::to<Tensor>(stack[0]);
-}
 
 // self.index_fill_(dim, index, value): the int_Scalar overload's Scalar has no
 // StableIValue representation, so fill via int_Tensor with a 0-dim value tensor.
@@ -366,20 +360,35 @@ inline Tensor add_scalar(Tensor const& self, double value) {
     return integral ? to_dtype(sum, dtype) : sum;
 }
 
-// Sparse a + b: sum by concatenating COO entries and coalescing (coalesce merges
-// duplicate coordinates by adding their values).
-inline Tensor sparse_add(Tensor const& a, Tensor const& b) {
-    STD_TORCH_CHECK(a.dim() == b.dim(),
-                    "fbwp::stable::sparse_add: rank mismatch");
-    for (int64_t d = 0; d < a.dim(); ++d) {
-        STD_TORCH_CHECK(a.size(d) == b.size(d),
-                        "fbwp::stable::sparse_add: size mismatch");
+// Sum of same-shaped sparse tensors: concatenate all COO entries once and
+// coalesce once (coalesce merges duplicate coordinates by adding their
+// values). Prefer this over repeated sparse_add when accumulating many terms
+// -- it replaces one sort per addition with a single sort at the end.
+inline Tensor sparse_sum(std::vector<Tensor> const& terms) {
+    STD_TORCH_CHECK(!terms.empty(), "fbwp::stable::sparse_sum: no terms");
+    for (auto const& t : terms) {
+        STD_TORCH_CHECK(t.dim() == terms[0].dim(),
+                        "fbwp::stable::sparse_sum: rank mismatch");
+        for (int64_t d = 0; d < t.dim(); ++d) {
+            STD_TORCH_CHECK(t.size(d) == terms[0].size(d),
+                            "fbwp::stable::sparse_sum: size mismatch");
+        }
     }
-    Tensor ac = coalesce(a);
-    Tensor bc = coalesce(b);
-    Tensor idx = cat({sparse_indices(ac), sparse_indices(bc)}, /*dim=*/1);
-    Tensor val = cat({sparse_values(ac), sparse_values(bc)}, /*dim=*/0);
-    return coalesce(sparse_coo_tensor(idx, val, a.sizes()));
+    std::vector<Tensor> idx, val;
+    idx.reserve(terms.size());
+    val.reserve(terms.size());
+    for (auto const& t : terms) {
+        Tensor c = coalesce(t);
+        idx.push_back(sparse_indices(c));
+        val.push_back(sparse_values(c));
+    }
+    return coalesce(sparse_coo_tensor(cat(idx, /*dim=*/1), cat(val, /*dim=*/0),
+                                      terms[0].sizes()));
+}
+
+// Sparse a + b.
+inline Tensor sparse_add(Tensor const& a, Tensor const& b) {
+    return sparse_sum({a, b});
 }
 
 // Dense a - b (floating tensors): subtract with the default alpha=1.0.
@@ -393,16 +402,12 @@ inline Tensor ne_scalar(Tensor const& self, double value) {
     return call1("aten::ne", "Tensor", pack(self, scalar_like(self, value)));
 }
 
-// self * value (dense): aten::mul.Scalar's Scalar is unpackable, so multiply by
-// a 0-dim tensor via mul.Tensor.
-inline Tensor mul_scalar(Tensor const& self, double value) {
-    return mul(self, scalar_like(self, value));
-}
-
-// scalar * sparse: scale a sparse tensor by scaling its (dense) values vector.
-inline Tensor sparse_scale(Tensor const& sparse, double value) {
+// scalar * sparse, with a device-resident scalar (0-dim or 1-element tensor):
+// scale a sparse tensor by scaling its (dense) values vector, keeping the
+// scale factor on the device (no host readback + re-upload round trip).
+inline Tensor sparse_scale(Tensor const& sparse, Tensor const& scale) {
     Tensor c = coalesce(sparse);
-    return sparse_coo_tensor(sparse_indices(c), mul_scalar(sparse_values(c), value),
+    return sparse_coo_tensor(sparse_indices(c), mul(sparse_values(c), scale),
                              c.sizes());
 }
 
@@ -423,8 +428,8 @@ inline std::vector<int64_t> to_int64_host(Tensor const& t) {
     Device cpu(ho::DeviceType::CPU);
     Tensor host = torch::stable::empty(IntArrayRef{n}, ScalarType::Long, std::nullopt, cpu);
     torch::stable::copy_(host, t);
-    int64_t const* p = static_cast<int64_t const*>(host.data_ptr());
-    return std::vector<int64_t>(p, p + n);
+    auto const* p = static_cast<int64_t const*>(host.data_ptr());
+    return {p, p + n};
 }
 
 }  // namespace fbwp::stable

@@ -34,10 +34,11 @@ static int64_t num_subbands_after_split(int64_t level) {
 
 /// Invert a permutation: given perm[i] = j, compute inv[j] = i.
 /// Uses scatter_ to write index i at position perm[i].
-static Tensor invert_permutation(Tensor const& perm) {
-    auto inv = st::empty_like(perm);
-    auto src = st::arange(0, perm.size(0), 1, ScalarType::Long, perm.device());
-    st::scatter_(inv, 0, perm, src);
+static std::vector<int64_t> invert_permutation(std::vector<int64_t> const& perm) {
+    std::vector<int64_t> inv(perm.size());
+    for (size_t i = 0; i < perm.size(); ++i) {
+        inv[perm[i]] = static_cast<int64_t>(i);
+    }
     return inv;
 }
 
@@ -46,14 +47,13 @@ static Tensor invert_permutation(Tensor const& perm) {
 static Tensor permute_subbands(
     Tensor const& data,
     int64_t num_subbands,
-    Tensor const& perm) {
+    std::vector<int64_t> const& perm) {
 
     int64_t const total_length = data.size(0);
     int64_t const subband_size = total_length / num_subbands;
     auto result = st::empty_like(data);
-    auto const perm_h = st::to_int64_host(perm);
     for (int64_t i = 0; i < num_subbands; ++i) {
-        int64_t const src = perm_h[i];
+        int64_t const src = perm[i];
         auto dst = st::slice(result, 0, i * subband_size, (i + 1) * subband_size);
         st::copy_(dst, st::slice(data, 0, src * subband_size, (src + 1) * subband_size));
     }
@@ -333,19 +333,18 @@ static Tensor apply_matrix_along_cols(
 static Tensor permute_subbands_2d(
     Tensor const& data,
     int64_t num_subbands,
-    Tensor const& perm) {
+    std::vector<int64_t> const& perm) {
 
     int64_t const H = data.size(1);
     int64_t const W = data.size(2);
     int64_t const block_height = H / num_subbands;
     int64_t const block_width = W / num_subbands;
-    auto const perm_h = st::to_int64_host(perm);
 
     auto result = st::empty_like(data);
     for (int64_t freq_row = 0; freq_row < num_subbands; ++freq_row) {
-        int64_t const src_col = perm_h[freq_row];  // vert freq -> raw col block
+        int64_t const src_col = perm[freq_row];  // vert freq -> raw col block
         for (int64_t freq_col = 0; freq_col < num_subbands; ++freq_col) {
-            int64_t const src_row = perm_h[freq_col];  // horiz freq -> raw row block
+            int64_t const src_row = perm[freq_col];  // horiz freq -> raw row block
             auto dst = st::slice(
                 st::slice(result, 1, freq_row * block_height, (freq_row + 1) * block_height),
                 2, freq_col * block_width, (freq_col + 1) * block_width);
@@ -525,7 +524,7 @@ Tensor wavelet_packet_inverse_2d(
     return result;
 }
 
-Tensor natural_to_freq_permutation(int64_t level) {
+std::vector<int64_t> natural_to_freq_permutation(int64_t level) {
     // Gray code ordering matching ptwt's _get_graycode_order.
     // In natural order, 'a'-prefixed subbands occupy indices [0, half),
     // 'd'-prefixed occupy [half, 2*half). Prepending 'a' keeps the index,
@@ -543,7 +542,5 @@ Tensor natural_to_freq_permutation(int64_t level) {
         }
         order = std::move(next);
     }
-    // Permutations are host-side index tensors (built and consumed on CPU).
-    Device cpu(DeviceType::CPU);
-    return st::tensor(order, cpu);
+    return order;
 }

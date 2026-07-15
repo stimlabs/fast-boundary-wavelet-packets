@@ -111,27 +111,21 @@ Tensor block_diag_repeat(
 
     auto const device = block.device();
 
-    // Pre-allocate index/value tensors for all copies at once.
-    // Each copy's indices are offset by i * block_size along both row and col axes.
-    auto all_rows = st::empty({nnz * count}, ScalarType::Long, device);
-    auto all_cols = st::empty({nnz * count}, ScalarType::Long, device);
-    auto all_vals = st::empty({nnz * count}, block.scalar_type(), device);
-
-    auto src_rows = st::select(src_indices, 0, 0);
-    auto src_cols = st::select(src_indices, 0, 1);
-
-    for (int64_t i = 0; i < count; ++i) {
-        int64_t const offset = i * nnz;
-        auto const block_offset = static_cast<double>(i * block_size);
-        auto dst_rows = st::narrow(all_rows, 0, offset, nnz);
-        auto dst_cols = st::narrow(all_cols, 0, offset, nnz);
-        auto dst_vals = st::narrow(all_vals, 0, offset, nnz);
-        st::copy_(dst_rows, st::add_scalar(src_rows, block_offset));
-        st::copy_(dst_cols, st::add_scalar(src_cols, block_offset));
-        st::copy_(dst_vals, src_values);
-    }
+    // Each copy's indices are offset by i * block_size along both row and col
+    // axes. Broadcast the per-copy offsets against the block's indices in one
+    // kernel: [2, 1, nnz] + [count, 1] -> [2, count, nnz], then flatten. The
+    // arithmetic runs in double (exact for index magnitudes, far below 2^53)
+    // because integer tensor adds are blocked on the unpackable Scalar alpha.
+    // subtract(a, b) computes a - b, so the offsets are generated negated.
+    auto neg_offsets = st::arange(0, -count * block_size, -block_size,
+                                  ScalarType::Double, device);  // [0, -bs, -2bs, ...]
+    auto src_idx_d = st::unsqueeze(st::to_dtype(src_indices, ScalarType::Double), 1);
+    auto all_indices = st::to_dtype(
+        st::reshape(st::sub(src_idx_d, st::unsqueeze(neg_offsets, 1)),
+                    {2, count * nnz}),
+        ScalarType::Long);
+    auto all_values = st::repeat(src_values, {count});
 
     int64_t const total_size = block_size * count;
-    return st::sparse_coo_tensor(
-        st::stack({all_rows, all_cols}), all_vals, {total_size, total_size});
+    return st::sparse_coo_tensor(all_indices, all_values, {total_size, total_size});
 }
