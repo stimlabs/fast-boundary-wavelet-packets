@@ -42,16 +42,7 @@ cmake.define.BUILD_PYTHON_BINDINGS = "ON"
 cmake.define.FBWP_BUILD_TESTS = "OFF"
 wheel.packages = ["python/fbwp"]
 
-# Route torch to the CPU wheel index. The build needs torch's headers only
-# (identical across variants), so the small CPU wheel is preferred over the
-# multi-GB CUDA default. uv provisions build environments from the *root*
-# project's index configuration, so this applies when fbwp is the project being
-# built (uv build / uv sync / CI in this repo). It does NOT reach a consumer's
-# build env when fbwp is added as a dependency.
-[tool.uv.sources]
-torch = { index = "pytorch-cpu" }
-
-[[tool.uv.index]]
-name = "pytorch-cpu"
-url = "https://download.pytorch.org/whl/cpu"
-explicit = true
+# NOTE: fbwp intentionally declares NO torch index/source. A [tool.uv.sources]
+# entry for torch here would propagate to path/git consumers and force a variant
+# on them (e.g. pinning CPU, which then conflicts with a consumer that routes
+# torch to a CUDA index). The consuming project owns the torch variant choice.
