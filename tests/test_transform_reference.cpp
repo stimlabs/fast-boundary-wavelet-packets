@@ -1,10 +1,14 @@
 #include "transform.hpp"
 #include "wavelet.hpp"
 #include "test_util.hpp"
+#include "stable_aten_bridge.hpp"
 
 #include <iostream>
 #include <string>
 #include <vector>
+
+using fbwp::bridge::to_stable;
+using fbwp::bridge::to_aten;
 
 static constexpr double TOL = 1e-7;
 
@@ -25,7 +29,8 @@ static void test_wpt_forward(WPTestCase const& tc) {
     assert(signal.size(0) == tc.length);
 
     auto const w = make_wavelet(tc.wavelet_name);
-    auto result = wavelet_packet_forward_1d(signal, w, -1, tc.max_level, tc.method);
+    auto result = to_aten(
+        wavelet_packet_forward_1d(to_stable(signal), w, -1, tc.max_level, tc.method));
 
     for (int64_t level = 1; level <= tc.max_level; ++level) {
         auto ref = load_tensor(data_path(
@@ -50,9 +55,11 @@ static void test_wpt_roundtrip(WPTestCase const& tc) {
 
     auto signal = load_tensor(data_path(tag + "_signal.pt"));
     auto const w = make_wavelet(tc.wavelet_name);
-    auto fwd = wavelet_packet_forward_1d(signal, w, -1, tc.max_level, tc.method);
+    auto fwd = to_aten(
+        wavelet_packet_forward_1d(to_stable(signal), w, -1, tc.max_level, tc.method));
     auto leaf = fwd.select(0, tc.max_level - 1);  // [N]
-    auto reconstructed = wavelet_packet_inverse_1d(leaf, w, -1, tc.max_level, tc.method);
+    auto reconstructed = to_aten(
+        wavelet_packet_inverse_1d(to_stable(leaf), w, -1, tc.max_level, tc.method));
 
     auto diff = (reconstructed - signal).abs().max().item<double>();
     if (diff > TOL) {

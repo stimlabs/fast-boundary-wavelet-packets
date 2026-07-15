@@ -4,8 +4,16 @@
 #include "sparse_math.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <stdexcept>
 #include <string>
+#include <vector>
+
+namespace st = fbwp::stable;
+using st::Tensor;
+using ScalarType = st::ScalarType;
+using Device = st::Device;
+using DeviceType = torch::headeronly::DeviceType;
 
 // ========================== Helper functions ==========================
 
@@ -26,26 +34,28 @@ static int64_t num_subbands_after_split(int64_t level) {
 
 /// Invert a permutation: given perm[i] = j, compute inv[j] = i.
 /// Uses scatter_ to write index i at position perm[i].
-static torch::Tensor invert_permutation(torch::Tensor const& perm) {
-    auto inv = torch::empty_like(perm);
-    inv.scatter_(0, perm, torch::arange(perm.size(0), torch::kLong));
+static Tensor invert_permutation(Tensor const& perm) {
+    auto inv = st::empty_like(perm);
+    auto src = st::arange(0, perm.size(0), 1, ScalarType::Long, perm.device());
+    st::scatter_(inv, 0, perm, src);
     return inv;
 }
 
 /// Permute subbands in a [N, batch] column-major tensor.
 /// perm is [num_subbands] giving the source subband index for each destination position.
-static torch::Tensor permute_subbands(
-    torch::Tensor const& data,
+static Tensor permute_subbands(
+    Tensor const& data,
     int64_t num_subbands,
-    torch::Tensor const& perm) {
+    Tensor const& perm) {
 
     int64_t const total_length = data.size(0);
     int64_t const subband_size = total_length / num_subbands;
-    auto result = torch::empty_like(data);
+    auto result = st::empty_like(data);
+    auto const perm_h = st::to_int64_host(perm);
     for (int64_t i = 0; i < num_subbands; ++i) {
-        int64_t const src = perm[i].item<int64_t>();
-        result.slice(0, i * subband_size, (i + 1) * subband_size)
-            .copy_(data.slice(0, src * subband_size, (src + 1) * subband_size));
+        int64_t const src = perm_h[i];
+        auto dst = st::slice(result, 0, i * subband_size, (i + 1) * subband_size);
+        st::copy_(dst, st::slice(data, 0, src * subband_size, (src + 1) * subband_size));
     }
     return result;
 }
@@ -128,8 +138,8 @@ static int64_t resolve_dim(int64_t dim, int64_t ndim) {
 
 // ========================== 1-D transforms ==========================
 
-torch::Tensor wavelet_packet_forward_1d(
-    torch::Tensor const& input_signal,
+Tensor wavelet_packet_forward_1d(
+    Tensor const& input_signal,
     Wavelet const& wavelet,
     int64_t dim,
     int64_t max_level,
@@ -142,22 +152,23 @@ torch::Tensor wavelet_packet_forward_1d(
     }
     int64_t const resolved_dim = resolve_dim(dim, ndim);
 
-    auto x = torch::movedim(input_signal, resolved_dim, -1);  // [..., N]
-    auto const orig_shape = x.sizes().vec();                    // shape with N at the end
+    auto x = st::movedim(input_signal, resolved_dim, -1);  // [..., N]
+    auto const orig_shape = x.sizes().vec();                 // shape with N at the end
     int64_t const N = orig_shape.back();
 
     validate_packet_args({N}, max_level, wavelet.dec_len());
 
     // Flatten leading dims into a single batch dim -> [batch, N]
-    auto flat = x.reshape({-1, N});
+    auto flat = st::reshape(x, {-1, N});
 
-    auto const opts = torch::TensorOptions().dtype(flat.dtype()).device(flat.device());
+    auto const dtype = flat.scalar_type();
+    auto const device = flat.device();
 
     // Working state: [N, batch] for efficient sparse mm (sparse acts on leading dim)
-    auto subbands = flat.t().contiguous();
+    auto subbands = st::contiguous(st::transpose(flat, 0, 1));
 
     // Collect each level's output
-    std::vector<torch::Tensor> level_outputs;
+    std::vector<Tensor> level_outputs;
     level_outputs.reserve(max_level);
 
     for (int64_t level = 1; level <= max_level; ++level) {
@@ -165,40 +176,40 @@ torch::Tensor wavelet_packet_forward_1d(
         int64_t const k = num_subbands_before_split(level);
 
         // Build boundary-orthogonalized analysis matrix, replicated across all subbands.
-        auto A_block = construct_boundary_a(wavelet, M, opts, orth_method);
+        auto A_block = construct_boundary_a(wavelet, M, dtype, device, orth_method);
         if (k > 1) {
             A_block = block_diag_repeat(A_block, k);
         }
 
         // Apply analysis: splits each subband into lowpass + highpass halves.
-        subbands = torch::mm(A_block, subbands);
+        subbands = st::mm(A_block, subbands);
 
         // Permute from natural to frequency (Gray code) order for output.
         int64_t const num_subbands = num_subbands_after_split(level);
         auto perm = natural_to_freq_permutation(level);
         auto freq_ordered = permute_subbands(subbands, num_subbands, perm);
-        level_outputs.push_back(freq_ordered.t().contiguous());  // [batch, N]
+        level_outputs.push_back(st::contiguous(st::transpose(freq_ordered, 0, 1)));  // [batch, N]
     }
 
     // Stack levels -> [batch, max_level, N]
-    auto coeffs = torch::stack(level_outputs, /*dim=*/1);
+    auto coeffs = st::stack(level_outputs, /*dim=*/1);
 
     // Unflatten batch dims back to original shape: [..., N] -> [..., max_level, N]
     std::vector<int64_t> result_shape(orig_shape.begin(), orig_shape.end() - 1);
     result_shape.push_back(max_level);
     result_shape.push_back(N);
-    auto result = coeffs.reshape(result_shape);  // [..., max_level, N]
+    auto result = st::reshape(coeffs, result_shape);  // [..., max_level, N]
 
     // Restore dimension ordering: move max_level and N from trailing positions
     // back to resolved_dim and resolved_dim+1.
-    result = torch::movedim(result, std::vector<int64_t>{ndim - 1, ndim},
-                                    std::vector<int64_t>{resolved_dim, resolved_dim + 1});
+    result = st::movedim(result, std::vector<int64_t>{ndim - 1, ndim},
+                                 std::vector<int64_t>{resolved_dim, resolved_dim + 1});
 
     return result;
 }
 
-torch::Tensor wavelet_packet_inverse_1d(
-    torch::Tensor const& leaf_coeffs,
+Tensor wavelet_packet_inverse_1d(
+    Tensor const& leaf_coeffs,
     Wavelet const& wavelet,
     int64_t dim,
     int64_t max_level,
@@ -211,19 +222,20 @@ torch::Tensor wavelet_packet_inverse_1d(
     }
     int64_t const resolved_dim = resolve_dim(dim, ndim);
 
-    auto x = torch::movedim(leaf_coeffs, resolved_dim, -1);  // [..., N]
+    auto x = st::movedim(leaf_coeffs, resolved_dim, -1);  // [..., N]
     auto const orig_shape = x.sizes().vec();
     int64_t const N = orig_shape.back();
 
     validate_packet_args({N}, max_level, wavelet.dec_len());
 
     // Flatten leading dims into a single batch dim -> [batch, N]
-    auto flat = x.reshape({-1, N});
+    auto flat = st::reshape(x, {-1, N});
 
-    auto const opts = torch::TensorOptions().dtype(flat.dtype()).device(flat.device());
+    auto const dtype = flat.scalar_type();
+    auto const device = flat.device();
 
     // Working state: [N, batch]
-    auto subbands = flat.t().contiguous();
+    auto subbands = st::contiguous(st::transpose(flat, 0, 1));
 
     // Input is in frequency order; convert to natural for the first iteration.
     {
@@ -238,24 +250,24 @@ torch::Tensor wavelet_packet_inverse_1d(
         int64_t const k = num_subbands_before_split(level);
 
         // Build boundary-orthogonalized synthesis matrix, replicated across all subbands.
-        auto S_block = construct_boundary_s(wavelet, M, opts, orth_method);
+        auto S_block = construct_boundary_s(wavelet, M, dtype, device, orth_method);
         if (k > 1) {
             S_block = block_diag_repeat(S_block, k);
         }
 
         // Apply synthesis: recombines lowpass + highpass halves back into parent subbands.
-        subbands = torch::mm(S_block, subbands);
+        subbands = st::mm(S_block, subbands);
     }
 
-    auto result = subbands.t().contiguous();  // [batch, N]
+    auto result = st::contiguous(st::transpose(subbands, 0, 1));  // [batch, N]
 
     // Unflatten batch dims back to original shape
     std::vector<int64_t> result_shape(orig_shape.begin(), orig_shape.end() - 1);
     result_shape.push_back(N);
-    result = result.reshape(result_shape);  // [..., N]
+    result = st::reshape(result, result_shape);  // [..., N]
 
     // Restore dimension ordering: move N from trailing position back to resolved_dim.
-    result = torch::movedim(result, -1, resolved_dim);
+    result = st::movedim(result, -1, resolved_dim);
 
     return result;
 }
@@ -275,33 +287,33 @@ torch::Tensor wavelet_packet_inverse_1d(
 /// Each column's H-dimensional vector is independently transformed by the matrix.
 /// The permute+reshape moves H to the leading dim so sparse mm can act on it,
 /// since sparse mm only operates on the leading (row) dimension.
-static torch::Tensor apply_matrix_along_rows(
-    torch::Tensor const& matrix,
-    torch::Tensor const& data) {
+static Tensor apply_matrix_along_rows(
+    Tensor const& matrix,
+    Tensor const& data) {
 
     int64_t const batch = data.size(0);
     int64_t const H = data.size(1);
     int64_t const W = data.size(2);
     // [batch, H, W] -> [H, batch, W] -> [H, batch*W] -> mm -> reshape back
-    auto col_major = data.permute({1, 0, 2}).reshape({H, batch * W});
-    auto result = torch::mm(matrix, col_major);
-    return result.reshape({H, batch, W}).permute({1, 0, 2}).contiguous();
+    auto col_major = st::reshape(st::permute(data, {1, 0, 2}), {H, batch * W});
+    auto result = st::mm(matrix, col_major);
+    return st::contiguous(st::permute(st::reshape(result, {H, batch, W}), {1, 0, 2}));
 }
 
 /// Apply a sparse [W, W] matrix along the column (width) dimension of [batch, H, W].
 /// Each row's W-dimensional vector is independently transformed by the matrix.
 /// Same permute+reshape strategy as apply_matrix_along_rows but for the W axis.
-static torch::Tensor apply_matrix_along_cols(
-    torch::Tensor const& matrix,
-    torch::Tensor const& data) {
+static Tensor apply_matrix_along_cols(
+    Tensor const& matrix,
+    Tensor const& data) {
 
     int64_t const batch = data.size(0);
     int64_t const H = data.size(1);
     int64_t const W = data.size(2);
     // [batch, H, W] -> [W, batch, H] -> [W, batch*H] -> mm -> reshape back
-    auto col_major = data.permute({2, 0, 1}).reshape({W, batch * H});
-    auto result = torch::mm(matrix, col_major);
-    return result.reshape({W, batch, H}).permute({1, 2, 0}).contiguous();
+    auto col_major = st::reshape(st::permute(data, {2, 0, 1}), {W, batch * H});
+    auto result = st::mm(matrix, col_major);
+    return st::contiguous(st::permute(st::reshape(result, {W, batch, H}), {1, 2, 0}));
 }
 
 /// Permute 2D subbands in a [batch, H, W] tensor from natural to frequency order
@@ -318,25 +330,29 @@ static torch::Tensor apply_matrix_along_cols(
 ///
 /// At level 1 with identity perm, this swaps the off-diagonal quadrants:
 ///   raw [LL|LH; HL|HH] -> freq [LL|HL; LH|HH]
-static torch::Tensor permute_subbands_2d(
-    torch::Tensor const& data,
+static Tensor permute_subbands_2d(
+    Tensor const& data,
     int64_t num_subbands,
-    torch::Tensor const& perm) {
+    Tensor const& perm) {
 
     int64_t const H = data.size(1);
     int64_t const W = data.size(2);
     int64_t const block_height = H / num_subbands;
     int64_t const block_width = W / num_subbands;
+    auto const perm_h = st::to_int64_host(perm);
 
-    auto result = torch::empty_like(data);
+    auto result = st::empty_like(data);
     for (int64_t freq_row = 0; freq_row < num_subbands; ++freq_row) {
-        int64_t const src_col = perm[freq_row].item<int64_t>();  // vert freq -> raw col block
+        int64_t const src_col = perm_h[freq_row];  // vert freq -> raw col block
         for (int64_t freq_col = 0; freq_col < num_subbands; ++freq_col) {
-            int64_t const src_row = perm[freq_col].item<int64_t>();  // horiz freq -> raw row block
-            result.slice(1, freq_row * block_height, (freq_row + 1) * block_height)
-                  .slice(2, freq_col * block_width, (freq_col + 1) * block_width)
-                  .copy_(data.slice(1, src_row * block_height, (src_row + 1) * block_height)
-                             .slice(2, src_col * block_width, (src_col + 1) * block_width));
+            int64_t const src_row = perm_h[freq_col];  // horiz freq -> raw row block
+            auto dst = st::slice(
+                st::slice(result, 1, freq_row * block_height, (freq_row + 1) * block_height),
+                2, freq_col * block_width, (freq_col + 1) * block_width);
+            auto src = st::slice(
+                st::slice(data, 1, src_row * block_height, (src_row + 1) * block_height),
+                2, src_col * block_width, (src_col + 1) * block_width);
+            st::copy_(dst, src);
         }
     }
     return result;
@@ -344,8 +360,8 @@ static torch::Tensor permute_subbands_2d(
 
 // ========================== 2-D transforms ==========================
 
-torch::Tensor wavelet_packet_forward_2d(
-    torch::Tensor const& input_signal,
+Tensor wavelet_packet_forward_2d(
+    Tensor const& input_signal,
     Wavelet const& wavelet,
     std::array<int64_t, 2> dims,
     int64_t max_level,
@@ -363,9 +379,9 @@ torch::Tensor wavelet_packet_forward_2d(
     }
 
     // Move spatial dims to the last two positions -> [..., H, W]
-    auto x = torch::movedim(input_signal,
-                            std::vector<int64_t>{dim_h, dim_w},
-                            std::vector<int64_t>{ndim - 2, ndim - 1});
+    auto x = st::movedim(input_signal,
+                         std::vector<int64_t>{dim_h, dim_w},
+                         std::vector<int64_t>{ndim - 2, ndim - 1});
     auto const orig_shape = x.sizes().vec();
     int64_t const H = orig_shape[ndim - 2];
     int64_t const W = orig_shape[ndim - 1];
@@ -373,12 +389,13 @@ torch::Tensor wavelet_packet_forward_2d(
     validate_packet_args({H, W}, max_level, wavelet.dec_len());
 
     // Flatten leading dims -> [batch, H, W]
-    auto flat = x.reshape({-1, H, W});
-    auto const opts = torch::TensorOptions().dtype(flat.dtype()).device(flat.device());
+    auto flat = st::reshape(x, {-1, H, W});
+    auto const dtype = flat.scalar_type();
+    auto const device = flat.device();
 
     auto subbands = flat;
 
-    std::vector<torch::Tensor> level_outputs;
+    std::vector<Tensor> level_outputs;
     level_outputs.reserve(max_level);
 
     for (int64_t level = 1; level <= max_level; ++level) {
@@ -388,8 +405,8 @@ torch::Tensor wavelet_packet_forward_2d(
         int64_t const num_subbands_per_axis = num_subbands_before_split(level);
 
         // Build per-subband analysis matrix, then replicate across all subbands.
-        auto A_col = construct_boundary_a(wavelet, subband_width, opts, orth_method);
-        auto A_row = construct_boundary_a(wavelet, subband_height, opts, orth_method);
+        auto A_col = construct_boundary_a(wavelet, subband_width, dtype, device, orth_method);
+        auto A_row = construct_boundary_a(wavelet, subband_height, dtype, device, orth_method);
         if (num_subbands_per_axis > 1) {
             A_col = block_diag_repeat(A_col, num_subbands_per_axis);
             A_row = block_diag_repeat(A_row, num_subbands_per_axis);
@@ -409,28 +426,28 @@ torch::Tensor wavelet_packet_forward_2d(
     }
 
     // Stack levels -> [batch, max_level, H, W]
-    auto coeffs = torch::stack(level_outputs, /*dim=*/1);
+    auto coeffs = st::stack(level_outputs, /*dim=*/1);
 
     // Unflatten batch dims -> [..., max_level, H, W]
     std::vector<int64_t> result_shape(orig_shape.begin(), orig_shape.end() - 2);
     result_shape.push_back(max_level);
     result_shape.push_back(H);
     result_shape.push_back(W);
-    auto result = coeffs.reshape(result_shape);
+    auto result = st::reshape(coeffs, result_shape);
 
     // Restore dimension ordering: move [max_level, H, W] back.
     // Level dim goes at min(dim_h, dim_w); H and W shift by +1 because
     // the level dim is inserted before them.
     int64_t const insert_pos = std::min(dim_h, dim_w);
-    result = torch::movedim(result,
-                            std::vector<int64_t>{ndim - 2, ndim - 1, ndim},
-                            std::vector<int64_t>{insert_pos, dim_h + 1, dim_w + 1});
+    result = st::movedim(result,
+                         std::vector<int64_t>{ndim - 2, ndim - 1, ndim},
+                         std::vector<int64_t>{insert_pos, dim_h + 1, dim_w + 1});
 
     return result;
 }
 
-torch::Tensor wavelet_packet_inverse_2d(
-    torch::Tensor const& leaf_coeffs,
+Tensor wavelet_packet_inverse_2d(
+    Tensor const& leaf_coeffs,
     Wavelet const& wavelet,
     std::array<int64_t, 2> dims,
     int64_t max_level,
@@ -448,9 +465,9 @@ torch::Tensor wavelet_packet_inverse_2d(
     }
 
     // Move spatial dims to last two positions -> [..., H, W]
-    auto x = torch::movedim(leaf_coeffs,
-                            std::vector<int64_t>{dim_h, dim_w},
-                            std::vector<int64_t>{ndim - 2, ndim - 1});
+    auto x = st::movedim(leaf_coeffs,
+                         std::vector<int64_t>{dim_h, dim_w},
+                         std::vector<int64_t>{ndim - 2, ndim - 1});
     auto const orig_shape = x.sizes().vec();
     int64_t const H = orig_shape[ndim - 2];
     int64_t const W = orig_shape[ndim - 1];
@@ -458,8 +475,9 @@ torch::Tensor wavelet_packet_inverse_2d(
     validate_packet_args({H, W}, max_level, wavelet.dec_len());
 
     // Flatten leading dims -> [batch, H, W]
-    auto flat = x.reshape({-1, H, W});
-    auto const opts = torch::TensorOptions().dtype(flat.dtype()).device(flat.device());
+    auto flat = st::reshape(x, {-1, H, W});
+    auto const dtype = flat.scalar_type();
+    auto const device = flat.device();
 
     auto subbands = flat;
 
@@ -479,8 +497,8 @@ torch::Tensor wavelet_packet_inverse_2d(
         int64_t const num_subbands_per_axis = num_subbands_before_split(level);
 
         // Build boundary-orthogonalized synthesis matrices, replicated across all subbands.
-        auto S_col = construct_boundary_s(wavelet, subband_width, opts, orth_method);
-        auto S_row = construct_boundary_s(wavelet, subband_height, opts, orth_method);
+        auto S_col = construct_boundary_s(wavelet, subband_width, dtype, device, orth_method);
+        auto S_row = construct_boundary_s(wavelet, subband_height, dtype, device, orth_method);
         if (num_subbands_per_axis > 1) {
             S_col = block_diag_repeat(S_col, num_subbands_per_axis);
             S_row = block_diag_repeat(S_row, num_subbands_per_axis);
@@ -497,17 +515,17 @@ torch::Tensor wavelet_packet_inverse_2d(
     std::vector<int64_t> result_shape(orig_shape.begin(), orig_shape.end() - 2);
     result_shape.push_back(H);
     result_shape.push_back(W);
-    result = result.reshape(result_shape);
+    result = st::reshape(result, result_shape);
 
     // Restore dimension ordering: move H, W back to original positions.
-    result = torch::movedim(result,
-                            std::vector<int64_t>{ndim - 2, ndim - 1},
-                            std::vector<int64_t>{dim_h, dim_w});
+    result = st::movedim(result,
+                         std::vector<int64_t>{ndim - 2, ndim - 1},
+                         std::vector<int64_t>{dim_h, dim_w});
 
     return result;
 }
 
-torch::Tensor natural_to_freq_permutation(int64_t level) {
+Tensor natural_to_freq_permutation(int64_t level) {
     // Gray code ordering matching ptwt's _get_graycode_order.
     // In natural order, 'a'-prefixed subbands occupy indices [0, half),
     // 'd'-prefixed occupy [half, 2*half). Prepending 'a' keeps the index,
@@ -525,5 +543,7 @@ torch::Tensor natural_to_freq_permutation(int64_t level) {
         }
         order = std::move(next);
     }
-    return torch::tensor(order, torch::kLong);
+    // Permutations are host-side index tensors (built and consumed on CPU).
+    Device cpu(DeviceType::CPU);
+    return st::tensor(order, cpu);
 }

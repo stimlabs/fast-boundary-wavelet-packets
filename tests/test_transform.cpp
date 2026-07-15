@@ -1,6 +1,7 @@
 #include "transform.hpp"
 #include "sparse_math.hpp"
 #include "wavelet.hpp"
+#include "stable_test_util.hpp"
 
 #include <cassert>
 #include <cmath>
@@ -8,52 +9,53 @@
 #include <string>
 #include <vector>
 
+namespace st = fbwp::stable;
+namespace ft = fbwp::test;
+using ScalarType = torch::headeronly::ScalarType;
+
 static constexpr double TOL = 1e-7;
 
 // --- block_diag_repeat tests ---
 
 static void test_block_diag_repeat_identity() {
-    auto const opts = torch::TensorOptions().dtype(torch::kFloat64);
     int64_t const M = 4;
-    auto eye = torch::eye(M, opts).to_sparse();
+    auto eye = st::to_sparse(ft::eye(M, ScalarType::Double));
 
     auto result = block_diag_repeat(eye, 3);
-    assert(result.is_sparse());
+    assert(ft::is_sparse(result));
     assert(result.size(0) == 12);
     assert(result.size(1) == 12);
 
-    auto dense = result.to_dense();
-    auto expected = torch::eye(12, opts);
-    auto diff = (dense - expected).abs().max().item<double>();
+    auto dense = st::to_dense(result);
+    auto expected = ft::eye(12, ScalarType::Double);
+    auto diff = ft::max_abs_diff(dense, expected);
     assert(diff < TOL);
     std::cout << "  test_block_diag_repeat_identity passed." << std::endl;
 }
 
 static void test_block_diag_repeat_values() {
-    auto const opts = torch::TensorOptions().dtype(torch::kFloat64);
     // 2x2 block: [[1, 2], [3, 4]]
-    auto block = torch::tensor({{1.0, 2.0}, {3.0, 4.0}}, opts).to_sparse();
+    auto block = st::to_sparse(ft::tensor2d(2, 2, {1.0, 2.0, 3.0, 4.0}, ScalarType::Double));
 
-    auto result = block_diag_repeat(block, 2).to_dense();
-    auto expected = torch::tensor({
-        {1.0, 2.0, 0.0, 0.0},
-        {3.0, 4.0, 0.0, 0.0},
-        {0.0, 0.0, 1.0, 2.0},
-        {0.0, 0.0, 3.0, 4.0}}, opts);
+    auto result = st::to_dense(block_diag_repeat(block, 2));
+    auto expected = ft::tensor2d(4, 4, {
+        1.0, 2.0, 0.0, 0.0,
+        3.0, 4.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 2.0,
+        0.0, 0.0, 3.0, 4.0}, ScalarType::Double);
 
-    auto diff = (result - expected).abs().max().item<double>();
+    auto diff = ft::max_abs_diff(result, expected);
     assert(diff < TOL);
     std::cout << "  test_block_diag_repeat_values passed." << std::endl;
 }
 
 static void test_block_diag_repeat_single() {
-    auto const opts = torch::TensorOptions().dtype(torch::kFloat64);
-    auto block = torch::tensor({{1.0, 2.0}, {3.0, 4.0}}, opts).to_sparse();
+    auto block = st::to_sparse(ft::tensor2d(2, 2, {1.0, 2.0, 3.0, 4.0}, ScalarType::Double));
 
-    auto result = block_diag_repeat(block, 1).to_dense();
-    auto expected = block.to_dense();
+    auto result = st::to_dense(block_diag_repeat(block, 1));
+    auto expected = st::to_dense(block);
 
-    auto diff = (result - expected).abs().max().item<double>();
+    auto diff = ft::max_abs_diff(result, expected);
     assert(diff < TOL);
     std::cout << "  test_block_diag_repeat_single passed." << std::endl;
 }
@@ -85,14 +87,14 @@ static void test_shapes_1d() {
 
     // Unbatched: [N] → [L, N]
     {
-        auto signal = torch::randn({N}, torch::kFloat64);
+        auto signal = ft::make_signal({N}, 101);
 
         auto fwd = wavelet_packet_forward_1d(signal, make_wavelet("haar"), -1, L);
         assert(fwd.dim() == 2);
         assert(fwd.size(0) == L);
         assert(fwd.size(1) == N);
 
-        auto leaf = fwd.select(0, L - 1);  // [N]
+        auto leaf = st::select(fwd, 0, L - 1);  // [N]
         assert(leaf.dim() == 1);
         auto rec = wavelet_packet_inverse_1d(leaf, make_wavelet("haar"), -1, L);
         assert(rec.dim() == 1);
@@ -102,7 +104,7 @@ static void test_shapes_1d() {
     // Batched: [batch, N] → [batch, L, N]
     {
         int64_t const B = 5;
-        auto signal = torch::randn({B, N}, torch::kFloat64);
+        auto signal = ft::make_signal({B, N}, 102);
 
         auto fwd = wavelet_packet_forward_1d(signal, make_wavelet("haar"), -1, L);
         assert(fwd.dim() == 3);
@@ -110,7 +112,7 @@ static void test_shapes_1d() {
         assert(fwd.size(1) == L);
         assert(fwd.size(2) == N);
 
-        auto leaf = fwd.select(1, L - 1);  // [batch, N]
+        auto leaf = st::select(fwd, 1, L - 1);  // [batch, N]
         assert(leaf.dim() == 2);
         assert(leaf.size(0) == B);
         auto rec = wavelet_packet_inverse_1d(leaf, make_wavelet("haar"), -1, L);
@@ -122,7 +124,7 @@ static void test_shapes_1d() {
     // Multi-batch: [B1, B2, N] → [B1, B2, L, N]
     {
         int64_t const B1 = 3, B2 = 4;
-        auto signal = torch::randn({B1, B2, N}, torch::kFloat64);
+        auto signal = ft::make_signal({B1, B2, N}, 103);
 
         auto fwd = wavelet_packet_forward_1d(signal, make_wavelet("haar"), -1, L);
         assert(fwd.dim() == 4);
@@ -131,13 +133,13 @@ static void test_shapes_1d() {
         assert(fwd.size(2) == L);
         assert(fwd.size(3) == N);
 
-        auto leaf = fwd.select(2, L - 1);  // [B1, B2, N]
+        auto leaf = st::select(fwd, 2, L - 1);  // [B1, B2, N]
         assert(leaf.dim() == 3);
         auto rec = wavelet_packet_inverse_1d(leaf, make_wavelet("haar"), -1, L);
         assert(rec.dim() == 3);
-        assert(rec.sizes() == signal.sizes());
+        assert(rec.sizes().equals(signal.sizes()));
 
-        auto diff = (rec - signal).abs().max().item<double>();
+        auto diff = ft::max_abs_diff(rec, signal);
         assert(diff < TOL);
     }
 
@@ -150,16 +152,16 @@ static void test_auto_max_level() {
     int64_t const N = 16;
 
     // Auto-compute should give L=4 for haar with N=16
-    auto signal = torch::randn({N}, torch::kFloat64);
+    auto signal = ft::make_signal({N}, 201);
     auto fwd = wavelet_packet_forward_1d(signal, make_wavelet("haar"));
     assert(fwd.dim() == 2);
     assert(fwd.size(0) == 4);  // compute_max_level(16, 2) == 4
     assert(fwd.size(1) == N);
 
     // Inverse with auto max_level
-    auto leaf = fwd.select(0, 3);  // leaf level
+    auto leaf = st::select(fwd, 0, 3);  // leaf level
     auto rec = wavelet_packet_inverse_1d(leaf, make_wavelet("haar"));
-    auto diff = (rec - signal).abs().max().item<double>();
+    auto diff = ft::max_abs_diff(rec, signal);
     assert(diff < TOL);
 
     std::cout << "  test_auto_max_level passed." << std::endl;
@@ -171,7 +173,7 @@ static void test_dim_selection_2d() {
     // [N, C] with dim=0: transform along N → [L, N, C]
     int64_t const N = 16, C = 3, L = 3;
 
-    auto signal = torch::randn({N, C}, torch::kFloat64);
+    auto signal = ft::make_signal({N, C}, 301);
 
     auto fwd = wavelet_packet_forward_1d(signal, make_wavelet("haar"), 0, L);
     assert(fwd.dim() == 3);
@@ -181,18 +183,18 @@ static void test_dim_selection_2d() {
 
     // Each channel should match independent 1-D transform
     for (int64_t c = 0; c < C; ++c) {
-        auto signal_c = signal.select(1, c);  // [N]
+        auto signal_c = st::select(signal, 1, c);  // [N]
         auto fwd_c = wavelet_packet_forward_1d(signal_c, make_wavelet("haar"), -1, L);  // [L, N]
-        auto fwd_slice = fwd.select(2, c);  // [L, N]
-        auto diff = (fwd_slice - fwd_c).abs().max().item<double>();
+        auto fwd_slice = st::select(fwd, 2, c);  // [L, N]
+        auto diff = ft::max_abs_diff(fwd_slice, fwd_c);
         assert(diff < TOL);
     }
 
     // Roundtrip
-    auto leaf = fwd.select(0, L - 1);  // [N, C]
+    auto leaf = st::select(fwd, 0, L - 1);  // [N, C]
     auto rec = wavelet_packet_inverse_1d(leaf, make_wavelet("haar"), 0, L);
-    assert(rec.sizes() == signal.sizes());
-    auto diff = (rec - signal).abs().max().item<double>();
+    assert(rec.sizes().equals(signal.sizes()));
+    auto diff = ft::max_abs_diff(rec, signal);
     assert(diff < TOL);
 
     std::cout << "  test_dim_selection_2d passed." << std::endl;
@@ -202,7 +204,7 @@ static void test_dim_selection_3d() {
     // [B, N, C] with dim=1: transform along middle dim → [B, L, N, C]
     int64_t const B = 2, N = 16, C = 3, L = 2;
 
-    auto signal = torch::randn({B, N, C}, torch::kFloat64);
+    auto signal = ft::make_signal({B, N, C}, 401);
 
     auto fwd = wavelet_packet_forward_1d(signal, make_wavelet("db2"), 1, L);
     assert(fwd.dim() == 4);
@@ -214,19 +216,19 @@ static void test_dim_selection_3d() {
     // Each (b, c) slice should match independent 1-D transform
     for (int64_t b = 0; b < B; ++b) {
         for (int64_t c = 0; c < C; ++c) {
-            auto signal_bc = signal[b].select(1, c);  // [N]
+            auto signal_bc = st::select(st::select(signal, 0, b), 1, c);  // [N]
             auto fwd_bc = wavelet_packet_forward_1d(signal_bc, make_wavelet("db2"), -1, L);  // [L, N]
-            auto fwd_slice = fwd[b].select(2, c);  // [L, N]
-            auto diff = (fwd_slice - fwd_bc).abs().max().item<double>();
+            auto fwd_slice = st::select(st::select(fwd, 0, b), 2, c);  // [L, N]
+            auto diff = ft::max_abs_diff(fwd_slice, fwd_bc);
             assert(diff < TOL);
         }
     }
 
     // Roundtrip
-    auto leaf = fwd.select(1, L - 1);  // [B, N, C]
+    auto leaf = st::select(fwd, 1, L - 1);  // [B, N, C]
     auto rec = wavelet_packet_inverse_1d(leaf, make_wavelet("db2"), 1, L);
-    assert(rec.sizes() == signal.sizes());
-    auto diff = (rec - signal).abs().max().item<double>();
+    assert(rec.sizes().equals(signal.sizes()));
+    auto diff = ft::max_abs_diff(rec, signal);
     assert(diff < TOL);
 
     std::cout << "  test_dim_selection_3d passed." << std::endl;
@@ -236,20 +238,20 @@ static void test_dim_selection_negative() {
     // Verify negative dim works: dim=-2 on [B, N, C] should be equivalent to dim=1.
     int64_t const B = 2, N = 8, C = 4, L = 2;
 
-    auto signal = torch::randn({B, N, C}, torch::kFloat64);
+    auto signal = ft::make_signal({B, N, C}, 501);
 
     auto fwd_pos = wavelet_packet_forward_1d(signal, make_wavelet("haar"), 1, L);
     auto fwd_neg = wavelet_packet_forward_1d(signal, make_wavelet("haar"), -2, L);
-    assert(fwd_pos.sizes() == fwd_neg.sizes());
-    auto diff = (fwd_pos - fwd_neg).abs().max().item<double>();
+    assert(fwd_pos.sizes().equals(fwd_neg.sizes()));
+    auto diff = ft::max_abs_diff(fwd_pos, fwd_neg);
     assert(diff < TOL);
 
     // Same for inverse
-    auto leaf_pos = fwd_pos.select(1, L - 1);
-    auto leaf_neg = fwd_neg.select(1, L - 1);
+    auto leaf_pos = st::select(fwd_pos, 1, L - 1);
+    auto leaf_neg = st::select(fwd_neg, 1, L - 1);
     auto rec_pos = wavelet_packet_inverse_1d(leaf_pos, make_wavelet("haar"), 1, L);
     auto rec_neg = wavelet_packet_inverse_1d(leaf_neg, make_wavelet("haar"), -2, L);
-    auto diff_inv = (rec_pos - rec_neg).abs().max().item<double>();
+    auto diff_inv = ft::max_abs_diff(rec_pos, rec_neg);
     assert(diff_inv < TOL);
 
     std::cout << "  test_dim_selection_negative passed." << std::endl;
@@ -259,12 +261,12 @@ static void test_dim_default_is_last() {
     // dim=-1 (default) on [B, N] should match explicit dim=1.
     int64_t const B = 3, N = 16, L = 3;
 
-    auto signal = torch::randn({B, N}, torch::kFloat64);
+    auto signal = ft::make_signal({B, N}, 601);
 
     auto fwd_default = wavelet_packet_forward_1d(signal, make_wavelet("haar"), -1, L);
     auto fwd_explicit = wavelet_packet_forward_1d(signal, make_wavelet("haar"), 1, L);
-    assert(fwd_default.sizes() == fwd_explicit.sizes());
-    auto diff = (fwd_default - fwd_explicit).abs().max().item<double>();
+    assert(fwd_default.sizes().equals(fwd_explicit.sizes()));
+    auto diff = ft::max_abs_diff(fwd_default, fwd_explicit);
     assert(diff < TOL);
 
     std::cout << "  test_dim_default_is_last passed." << std::endl;
@@ -277,15 +279,16 @@ static void test_perfect_reconstruction(
     int64_t N,
     int64_t max_level,
     OrthMethod method,
-    std::string const& label) {
+    std::string const& label,
+    uint64_t seed) {
 
-    auto signal = torch::randn({N}, torch::kFloat64);
+    auto signal = ft::make_signal({N}, seed);
 
     auto fwd = wavelet_packet_forward_1d(signal, wavelet, -1, max_level, method);
-    auto leaf = fwd.select(0, max_level - 1);  // [N]
+    auto leaf = st::select(fwd, 0, max_level - 1);  // [N]
     auto reconstructed = wavelet_packet_inverse_1d(leaf, wavelet, -1, max_level, method);
 
-    auto diff = (reconstructed - signal).abs().max().item<double>();
+    auto diff = ft::max_abs_diff(reconstructed, signal);
     if (diff > TOL) {
         std::cerr << "FAIL perfect reconstruction " << label
                   << " max diff = " << diff << std::endl;
@@ -296,14 +299,14 @@ static void test_perfect_reconstruction(
 }
 
 static void test_perfect_reconstruction_batch() {
-    auto signal = torch::randn({5, 16}, torch::kFloat64);
+    auto signal = ft::make_signal({5, 16}, 701);
 
     auto fwd = wavelet_packet_forward_1d(signal, make_wavelet("db2"), -1, 2);
-    auto leaf = fwd.select(1, 1);  // [batch, N] — level index 1 is max_level-1 for L=2
+    auto leaf = st::select(fwd, 1, 1);  // [batch, N] — level index 1 is max_level-1 for L=2
     auto reconstructed = wavelet_packet_inverse_1d(leaf, make_wavelet("db2"), -1, 2);
 
-    assert(reconstructed.sizes() == signal.sizes());
-    auto diff = (reconstructed - signal).abs().max().item<double>();
+    assert(reconstructed.sizes().equals(signal.sizes()));
+    auto diff = ft::max_abs_diff(reconstructed, signal);
     if (diff > TOL) {
         std::cerr << "FAIL batch reconstruction max diff = " << diff << std::endl;
         assert(false);
@@ -314,15 +317,15 @@ static void test_perfect_reconstruction_batch() {
 // --- Energy preservation test ---
 
 static void test_energy_preservation() {
-    auto signal = torch::randn({16}, torch::kFloat64);
-    double const signal_energy = signal.norm().item<double>();
+    auto signal = ft::make_signal({16}, 801);
+    double const signal_energy = ft::norm_l2(signal);
 
     int64_t const L = 3;
     auto fwd = wavelet_packet_forward_1d(signal, make_wavelet("haar"), -1, L);
     // Each level's coefficients should preserve energy (Parseval's theorem)
     for (int64_t l = 0; l < L; ++l) {
-        auto level_coeffs = fwd.select(0, l);  // [N]
-        double const coeff_energy = level_coeffs.norm().item<double>();
+        auto level_coeffs = st::select(fwd, 0, l);  // [N]
+        double const coeff_energy = ft::norm_l2(level_coeffs);
         double const rel_diff = std::abs(coeff_energy - signal_energy) / signal_energy;
         if (rel_diff > TOL) {
             std::cerr << "FAIL energy preservation at level " << (l + 1)
@@ -336,7 +339,7 @@ static void test_energy_preservation() {
 // --- Invalid input tests ---
 
 static void test_invalid_max_level_zero() {
-    auto signal = torch::randn({8}, torch::kFloat64);
+    auto signal = ft::make_signal({8}, 901);
     bool caught = false;
     try {
         wavelet_packet_forward_1d(signal, make_wavelet("haar"), -1, 0);
@@ -348,7 +351,7 @@ static void test_invalid_max_level_zero() {
 }
 
 static void test_invalid_non_divisible() {
-    auto signal = torch::randn({12}, torch::kFloat64);
+    auto signal = ft::make_signal({12}, 902);
     bool caught = false;
     try {
         wavelet_packet_forward_1d(signal, make_wavelet("haar"), -1, 4);  // 12 % 16 != 0
@@ -360,7 +363,7 @@ static void test_invalid_non_divisible() {
 }
 
 static void test_invalid_signal_too_short() {
-    auto signal = torch::randn({8}, torch::kFloat64);
+    auto signal = ft::make_signal({8}, 903);
     bool caught = false;
     try {
         wavelet_packet_forward_1d(signal, make_wavelet("db3"), -1, 2);  // dec_len=6, subband size = 8/2 = 4 < 6
@@ -374,26 +377,26 @@ static void test_invalid_signal_too_short() {
 // --- Natural to freq permutation tests ---
 
 static void test_natural_to_freq_level1() {
-    auto perm = natural_to_freq_permutation(1);
-    auto expected = torch::tensor({0, 1}, torch::kLong);
-    assert(perm.equal(expected));
+    auto perm = st::to_int64_host(natural_to_freq_permutation(1));
+    std::vector<int64_t> const expected = {0, 1};
+    assert(perm == expected);
     std::cout << "  test_natural_to_freq_level1 passed." << std::endl;
 }
 
 static void test_natural_to_freq_level2() {
     // Gray code order for level 2: aa(0), ad(1), dd(3), da(2)
-    auto perm = natural_to_freq_permutation(2);
-    auto expected = torch::tensor({0, 1, 3, 2}, torch::kLong);
-    assert(perm.equal(expected));
+    auto perm = st::to_int64_host(natural_to_freq_permutation(2));
+    std::vector<int64_t> const expected = {0, 1, 3, 2};
+    assert(perm == expected);
     std::cout << "  test_natural_to_freq_level2 passed." << std::endl;
 }
 
 static void test_natural_to_freq_level3() {
     // Gray code order for level 3:
     // aaa(0), aad(1), add(3), ada(2), dda(6), ddd(7), dad(5), daa(4)
-    auto perm = natural_to_freq_permutation(3);
-    auto expected = torch::tensor({0, 1, 3, 2, 6, 7, 5, 4}, torch::kLong);
-    assert(perm.equal(expected));
+    auto perm = st::to_int64_host(natural_to_freq_permutation(3));
+    std::vector<int64_t> const expected = {0, 1, 3, 2, 6, 7, 5, 4};
+    assert(perm == expected);
     std::cout << "  test_natural_to_freq_level3 passed." << std::endl;
 }
 
@@ -404,14 +407,14 @@ static void test_shapes_2d() {
 
     // Unbatched: [H, W] → [L, H, W]
     {
-        auto signal = torch::randn({H, W}, torch::kFloat64);
+        auto signal = ft::make_signal({H, W}, 1001);
         auto fwd = wavelet_packet_forward_2d(signal, make_wavelet("haar"), {-2, -1}, L);
         assert(fwd.dim() == 3);
         assert(fwd.size(0) == L);
         assert(fwd.size(1) == H);
         assert(fwd.size(2) == W);
 
-        auto leaf = fwd.select(0, L - 1);
+        auto leaf = st::select(fwd, 0, L - 1);
         auto rec = wavelet_packet_inverse_2d(leaf, make_wavelet("haar"), {-2, -1}, L);
         assert(rec.dim() == 2);
         assert(rec.size(0) == H);
@@ -421,7 +424,7 @@ static void test_shapes_2d() {
     // Batched: [B, H, W] → [B, L, H, W]
     {
         int64_t const B = 3;
-        auto signal = torch::randn({B, H, W}, torch::kFloat64);
+        auto signal = ft::make_signal({B, H, W}, 1002);
         auto fwd = wavelet_packet_forward_2d(signal, make_wavelet("haar"), {-2, -1}, L);
         assert(fwd.dim() == 4);
         assert(fwd.size(0) == B);
@@ -429,7 +432,7 @@ static void test_shapes_2d() {
         assert(fwd.size(2) == H);
         assert(fwd.size(3) == W);
 
-        auto leaf = fwd.select(1, L - 1);
+        auto leaf = st::select(fwd, 1, L - 1);
         auto rec = wavelet_packet_inverse_2d(leaf, make_wavelet("haar"), {-2, -1}, L);
         assert(rec.dim() == 3);
         assert(rec.size(0) == B);
@@ -440,7 +443,7 @@ static void test_shapes_2d() {
     // Multi-batch: [B1, B2, H, W] → [B1, B2, L, H, W]
     {
         int64_t const B1 = 2, B2 = 3;
-        auto signal = torch::randn({B1, B2, H, W}, torch::kFloat64);
+        auto signal = ft::make_signal({B1, B2, H, W}, 1003);
         auto fwd = wavelet_packet_forward_2d(signal, make_wavelet("haar"), {-2, -1}, L);
         assert(fwd.dim() == 5);
         assert(fwd.size(0) == B1);
@@ -456,7 +459,7 @@ static void test_shapes_2d() {
 static void test_shapes_2d_rectangular() {
     int64_t const H = 16, W = 8, L = 2;
 
-    auto signal = torch::randn({H, W}, torch::kFloat64);
+    auto signal = ft::make_signal({H, W}, 1101);
     auto fwd = wavelet_packet_forward_2d(signal, make_wavelet("haar"), {-2, -1}, L);
     assert(fwd.dim() == 3);
     assert(fwd.size(0) == L);
@@ -471,15 +474,16 @@ static void test_perfect_reconstruction_2d(
     int64_t H, int64_t W,
     int64_t max_level,
     OrthMethod method,
-    std::string const& label) {
+    std::string const& label,
+    uint64_t seed) {
 
-    auto signal = torch::randn({H, W}, torch::kFloat64);
+    auto signal = ft::make_signal({H, W}, seed);
 
     auto fwd = wavelet_packet_forward_2d(signal, wavelet, {-2, -1}, max_level, method);
-    auto leaf = fwd.select(0, max_level - 1);
+    auto leaf = st::select(fwd, 0, max_level - 1);
     auto reconstructed = wavelet_packet_inverse_2d(leaf, wavelet, {-2, -1}, max_level, method);
 
-    auto diff = (reconstructed - signal).abs().max().item<double>();
+    auto diff = ft::max_abs_diff(reconstructed, signal);
     if (diff > TOL) {
         std::cerr << "FAIL 2D perfect reconstruction " << label
                   << " max diff = " << diff << std::endl;
@@ -490,14 +494,14 @@ static void test_perfect_reconstruction_2d(
 }
 
 static void test_perfect_reconstruction_2d_batch() {
-    auto signal = torch::randn({3, 16, 16}, torch::kFloat64);
+    auto signal = ft::make_signal({3, 16, 16}, 1201);
 
     auto fwd = wavelet_packet_forward_2d(signal, make_wavelet("db2"), {-2, -1}, 2);
-    auto leaf = fwd.select(1, 1);
+    auto leaf = st::select(fwd, 1, 1);
     auto reconstructed = wavelet_packet_inverse_2d(leaf, make_wavelet("db2"), {-2, -1}, 2);
 
-    assert(reconstructed.sizes() == signal.sizes());
-    auto diff = (reconstructed - signal).abs().max().item<double>();
+    assert(reconstructed.sizes().equals(signal.sizes()));
+    auto diff = ft::max_abs_diff(reconstructed, signal);
     if (diff > TOL) {
         std::cerr << "FAIL 2D batch reconstruction max diff = " << diff << std::endl;
         assert(false);
@@ -506,14 +510,14 @@ static void test_perfect_reconstruction_2d_batch() {
 }
 
 static void test_energy_preservation_2d() {
-    auto signal = torch::randn({16, 16}, torch::kFloat64);
-    double const signal_energy = signal.norm().item<double>();
+    auto signal = ft::make_signal({16, 16}, 1301);
+    double const signal_energy = ft::norm_l2(signal);
 
     int64_t const L = 3;
     auto fwd = wavelet_packet_forward_2d(signal, make_wavelet("haar"), {-2, -1}, L);
     for (int64_t l = 0; l < L; ++l) {
-        auto level_coeffs = fwd.select(0, l);
-        double const coeff_energy = level_coeffs.norm().item<double>();
+        auto level_coeffs = st::select(fwd, 0, l);
+        double const coeff_energy = ft::norm_l2(level_coeffs);
         double const rel_diff = std::abs(coeff_energy - signal_energy) / signal_energy;
         if (rel_diff > TOL) {
             std::cerr << "FAIL 2D energy preservation at level " << (l + 1)
@@ -527,19 +531,19 @@ static void test_energy_preservation_2d() {
 static void test_auto_max_level_2d() {
     // haar, 16x16: max_level = min(4, 4) = 4
     {
-        auto signal = torch::randn({16, 16}, torch::kFloat64);
+        auto signal = ft::make_signal({16, 16}, 1401);
         auto fwd = wavelet_packet_forward_2d(signal, make_wavelet("haar"));
         assert(fwd.size(0) == 4);  // max_level
     }
     // haar, 16x8: max_level = min(4, 3) = 3
     {
-        auto signal = torch::randn({16, 8}, torch::kFloat64);
+        auto signal = ft::make_signal({16, 8}, 1402);
         auto fwd = wavelet_packet_forward_2d(signal, make_wavelet("haar"));
         assert(fwd.size(0) == 3);
     }
     // db2 (dec_len=4), 16x16: max_level = min(3, 3) = 3
     {
-        auto signal = torch::randn({16, 16}, torch::kFloat64);
+        auto signal = ft::make_signal({16, 16}, 1403);
         auto fwd = wavelet_packet_forward_2d(signal, make_wavelet("db2"));
         assert(fwd.size(0) == 3);
     }
@@ -550,7 +554,7 @@ static void test_dim_selection_2d_nondefault() {
     // [H, W, C] with dims=(0, 1): transform first two dims
     int64_t const H = 16, W = 16, C = 3, L = 2;
 
-    auto signal = torch::randn({H, W, C}, torch::kFloat64);
+    auto signal = ft::make_signal({H, W, C}, 1501);
     auto fwd = wavelet_packet_forward_2d(signal, make_wavelet("haar"), {0, 1}, L);
     assert(fwd.dim() == 4);
     assert(fwd.size(0) == L);
@@ -560,18 +564,18 @@ static void test_dim_selection_2d_nondefault() {
 
     // Each channel should give same result as independent 2D transform
     for (int64_t c = 0; c < C; ++c) {
-        auto signal_c = signal.select(2, c);  // [H, W]
+        auto signal_c = st::select(signal, 2, c);  // [H, W]
         auto fwd_c = wavelet_packet_forward_2d(signal_c, make_wavelet("haar"), {-2, -1}, L);
-        auto fwd_slice = fwd.select(3, c);  // [L, H, W]
-        auto diff = (fwd_slice - fwd_c).abs().max().item<double>();
+        auto fwd_slice = st::select(fwd, 3, c);  // [L, H, W]
+        auto diff = ft::max_abs_diff(fwd_slice, fwd_c);
         assert(diff < TOL);
     }
 
     // Roundtrip
-    auto leaf = fwd.select(0, L - 1);  // [H, W, C]
+    auto leaf = st::select(fwd, 0, L - 1);  // [H, W, C]
     auto rec = wavelet_packet_inverse_2d(leaf, make_wavelet("haar"), {0, 1}, L);
-    assert(rec.sizes() == signal.sizes());
-    auto diff = (rec - signal).abs().max().item<double>();
+    assert(rec.sizes().equals(signal.sizes()));
+    auto diff = ft::max_abs_diff(rec, signal);
     assert(diff < TOL);
 
     std::cout << "  test_dim_selection_2d_nondefault passed." << std::endl;
@@ -612,13 +616,14 @@ int main() {
         {"db3", 16, 2},
         {"db3", 32, 3},
     };
+    uint64_t recon_seed = 2001;
     for (auto const& rc : recon_cases) {
         auto const w = make_wavelet(rc.wavelet_name);
         for (auto method : {OrthMethod::qr, OrthMethod::gramschmidt}) {
             std::string const method_tag = (method == OrthMethod::qr) ? "qr" : "gs";
             std::string const label = rc.wavelet_name + " N=" + std::to_string(rc.N) +
                 " L=" + std::to_string(rc.max_level) + " " + method_tag;
-            test_perfect_reconstruction(w, rc.N, rc.max_level, method, label);
+            test_perfect_reconstruction(w, rc.N, rc.max_level, method, label, recon_seed++);
         }
     }
 
@@ -662,13 +667,14 @@ int main() {
         {"db3", 16, 16, 2},
         {"db3", 32, 32, 3},
     };
+    uint64_t recon_seed_2d = 3001;
     for (auto const& rc : recon_cases_2d) {
         auto const w = make_wavelet(rc.wavelet_name);
         for (auto method : {OrthMethod::qr, OrthMethod::gramschmidt}) {
             std::string const method_tag = (method == OrthMethod::qr) ? "qr" : "gs";
             std::string const label = rc.wavelet_name + " " + std::to_string(rc.H) + "x" +
                 std::to_string(rc.W) + " L=" + std::to_string(rc.max_level) + " " + method_tag;
-            test_perfect_reconstruction_2d(w, rc.H, rc.W, rc.max_level, method, label);
+            test_perfect_reconstruction_2d(w, rc.H, rc.W, rc.max_level, method, label, recon_seed_2d++);
         }
     }
 

@@ -1,9 +1,14 @@
 #include "matrix_build.hpp"
 #include "test_util.hpp"
+#include "stable_aten_bridge.hpp"
 
 #include <iostream>
 #include <string>
 #include <vector>
+
+namespace hb = torch::headeronly;
+using fbwp::bridge::to_aten;
+using fbwp::bridge::cpu;
 
 static constexpr double TOL = 1e-10;
 
@@ -16,10 +21,10 @@ struct TestCase {
 
 static void test_case(TestCase const& tc) {
     auto const w = make_wavelet(tc.wavelet);
-    auto const opts = torch::TensorOptions().dtype(torch::kFloat64);
 
-    auto our_a = construct_boundary_a(w, tc.length, opts, tc.method);
-    auto our_s = construct_boundary_s(w, tc.length, opts, tc.method);
+    // fbwp returns torch::stable::Tensor; bridge back to ATen for comparison.
+    auto our_a = to_aten(construct_boundary_a(w, tc.length, hb::ScalarType::Double, cpu(), tc.method));
+    auto our_s = to_aten(construct_boundary_s(w, tc.length, hb::ScalarType::Double, cpu(), tc.method));
 
     assert(our_a.is_sparse());
     assert(our_s.is_sparse());

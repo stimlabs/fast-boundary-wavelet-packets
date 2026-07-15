@@ -1,9 +1,11 @@
 #include "sparse_math.hpp"
 
-#include "tensor_util.hpp"
+namespace st = fbwp::stable;
+using st::Tensor;
+using ScalarType = st::ScalarType;
 
-torch::Tensor construct_conv_matrix(
-    torch::Tensor const& filter,
+Tensor construct_conv_matrix(
+    Tensor const& filter,
     int64_t input_length) {
 
     int64_t const filter_len = filter.size(0);
@@ -30,19 +32,19 @@ torch::Tensor construct_conv_matrix(
         }
     }
 
-    auto const long_opts = long_opts_like(filter);
-    auto row_idx = torch::tensor(rows, long_opts);
-    auto col_idx = torch::tensor(cols, long_opts);
-    auto indices = torch::stack({row_idx, col_idx});
+    auto const device = filter.device();
+    auto row_idx = st::tensor(rows, device);
+    auto col_idx = st::tensor(cols, device);
+    auto indices = st::stack({row_idx, col_idx});
 
-    auto values = filter.index({torch::tensor(filter_indices, long_opts)});
+    // Row selection of the filter coefficients (long index -> index_select).
+    auto values = st::index_select(filter, 0, st::tensor(filter_indices, device));
 
-    return torch::sparse_coo_tensor(
-        indices, values, {input_length, input_length}, sparse_opts(filter));
+    return st::sparse_coo_tensor(indices, values, {input_length, input_length});
 }
 
-torch::Tensor construct_strided_conv_matrix(
-    torch::Tensor const& filter,
+Tensor construct_strided_conv_matrix(
+    Tensor const& filter,
     int64_t input_length,
     int64_t stride) {
 
@@ -51,83 +53,85 @@ torch::Tensor construct_strided_conv_matrix(
     // Build a selection matrix that picks rows 1, 1+stride, 1+2*stride, ...
     // from the full convolution matrix. This implements the sameshift downsampling:
     // row 1 is the first valid center-aligned output position.
-    auto const long_opts = long_opts_like(filter);
-    auto select_rows = torch::arange(1, conv_matrix.size(0), stride, long_opts);
+    auto const device = filter.device();
+    auto select_rows = st::arange(1, conv_matrix.size(0), stride, ScalarType::Long, device);
     int64_t const n_selected = select_rows.size(0);
 
-    auto sel_indices = torch::stack({
-        torch::arange(0, n_selected, long_opts),
+    auto sel_indices = st::stack({
+        st::arange(0, n_selected, 1, ScalarType::Long, device),
         select_rows});
-    auto sel_values = torch::ones(n_selected, sparse_opts(filter));
+    auto sel_values = st::ones({n_selected}, filter.scalar_type(), device);
 
-    auto selection_matrix = torch::sparse_coo_tensor(
-        sel_indices, sel_values,
-        {n_selected, conv_matrix.size(0)},
-        sparse_opts(filter));
+    auto selection_matrix = st::sparse_coo_tensor(
+        sel_indices, sel_values, {n_selected, conv_matrix.size(0)});
 
-    return torch::mm(selection_matrix, conv_matrix);
+    return st::mm(selection_matrix, conv_matrix);
 }
 
-torch::Tensor sparse_replace_row(
-    torch::Tensor const& matrix,
+Tensor sparse_replace_row(
+    Tensor const& matrix,
     int64_t row_index,
-    torch::Tensor const& row) {
+    Tensor const& row) {
 
     int64_t const num_rows = matrix.size(0);
-    auto const opts = sparse_opts(matrix);
-    auto const long_opts = long_opts_like(matrix);
+    auto const device = matrix.device();
+    auto const dtype = matrix.scalar_type();
 
     // Diagonal removal matrix: identity with 0 at row_index.
-    auto diag_idx = torch::arange(num_rows, long_opts);
-    auto diag_vals = torch::ones(num_rows, opts);
-    diag_vals[row_index] = 0.0;
-    auto removal = torch::sparse_coo_tensor(
-        torch::stack({diag_idx, diag_idx}), diag_vals, {num_rows, num_rows}, opts);
+    auto diag_idx = st::arange(0, num_rows, 1, ScalarType::Long, device);
+    auto diag_vals = st::ones({num_rows}, dtype, device);
+    auto slot = st::narrow(diag_vals, 0, row_index, 1);  // diag_vals[row_index] = 0
+    st::zero_(slot);
+    auto removal = st::sparse_coo_tensor(
+        st::stack({diag_idx, diag_idx}), diag_vals, {num_rows, num_rows});
 
-    auto result = torch::mm(removal, matrix);
+    auto result = st::mm(removal, matrix);
 
     // Addition matrix: place the new row at row_index.
-    auto row_c = row.coalesce();
-    auto row_indices = row_c.indices();  // [2, nnz] with row dim all 0
-    auto shifted_indices = torch::stack({
-        row_indices[0] + row_index,
-        row_indices[1]});
-    auto addition = torch::sparse_coo_tensor(
-        shifted_indices, row_c.values(), matrix.sizes(), opts);
+    auto row_c = st::coalesce(row);
+    auto row_indices = st::sparse_indices(row_c);  // [2, nnz] with row dim all 0
+    auto shifted_indices = st::stack({
+        st::add_scalar(st::select(row_indices, 0, 0), static_cast<double>(row_index)),
+        st::select(row_indices, 0, 1)});
+    auto addition = st::sparse_coo_tensor(
+        shifted_indices, st::sparse_values(row_c), matrix.sizes());
 
-    return (result + addition).coalesce();
+    return st::sparse_add(result, addition);
 }
 
-torch::Tensor block_diag_repeat(
-    torch::Tensor const& block,
+Tensor block_diag_repeat(
+    Tensor const& block,
     int64_t count) {
 
-    auto block_c = block.coalesce();
+    auto block_c = st::coalesce(block);
     int64_t const block_size = block_c.size(0);
-    auto src_indices = block_c.indices();   // [2, nnz]
-    auto src_values = block_c.values();     // [nnz]
+    auto src_indices = st::sparse_indices(block_c);  // [2, nnz]
+    auto src_values = st::sparse_values(block_c);    // [nnz]
     int64_t const nnz = src_values.size(0);
 
-    auto const long_opts = long_opts_like(block);
+    auto const device = block.device();
 
     // Pre-allocate index/value tensors for all copies at once.
     // Each copy's indices are offset by i * block_size along both row and col axes.
-    auto all_rows = torch::empty(nnz * count, long_opts);
-    auto all_cols = torch::empty(nnz * count, long_opts);
-    auto all_vals = torch::empty(nnz * count, sparse_opts(block));
+    auto all_rows = st::empty({nnz * count}, ScalarType::Long, device);
+    auto all_cols = st::empty({nnz * count}, ScalarType::Long, device);
+    auto all_vals = st::empty({nnz * count}, block.scalar_type(), device);
 
-    auto src_rows = src_indices[0];
-    auto src_cols = src_indices[1];
+    auto src_rows = st::select(src_indices, 0, 0);
+    auto src_cols = st::select(src_indices, 0, 1);
 
     for (int64_t i = 0; i < count; ++i) {
         int64_t const offset = i * nnz;
-        int64_t const block_offset = i * block_size;
-        all_rows.slice(0, offset, offset + nnz).copy_(src_rows + block_offset);
-        all_cols.slice(0, offset, offset + nnz).copy_(src_cols + block_offset);
-        all_vals.slice(0, offset, offset + nnz).copy_(src_values);
+        auto const block_offset = static_cast<double>(i * block_size);
+        auto dst_rows = st::narrow(all_rows, 0, offset, nnz);
+        auto dst_cols = st::narrow(all_cols, 0, offset, nnz);
+        auto dst_vals = st::narrow(all_vals, 0, offset, nnz);
+        st::copy_(dst_rows, st::add_scalar(src_rows, block_offset));
+        st::copy_(dst_cols, st::add_scalar(src_cols, block_offset));
+        st::copy_(dst_vals, src_values);
     }
 
     int64_t const total_size = block_size * count;
-    return torch::sparse_coo_tensor(
-        torch::stack({all_rows, all_cols}), all_vals, {total_size, total_size}, sparse_opts(block));
+    return st::sparse_coo_tensor(
+        st::stack({all_rows, all_cols}), all_vals, {total_size, total_size});
 }

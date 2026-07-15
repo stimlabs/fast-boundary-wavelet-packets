@@ -43,15 +43,53 @@ endif()
 find_package(Torch REQUIRED)
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${TORCH_CXX_FLAGS}")
 
+# ---------- Stable-ABI target version ----------
+# Gates the visible torch surface to the stable ABI subset at compile time.
+# Without this the "stable" headers still see the full unstable API, so a
+# non-stable symbol would compile clean; defining TORCH_TARGET_VERSION makes the
+# stable-only promise enforced by the preprocessor rather than by convention.
+#
+# Encoding (per pytorch/extension-cpp): [MAJ 1B][MIN 1B][PATCH 1B][ABI TAG 5B].
+# Version 2.10.0 = 0x020a000000000000 is the version floor we build against,
+# which maximizes the range of runtime libtorch versions).
+set(FBWP_TORCH_TARGET_VERSION 0x020a000000000000)
+
+# Mark a target as stable-ABI-only: apply the version floor so the compiler
+# enforces the stable subset. This MUST NOT be applied to any target that also
+# includes the full ATen API (<torch/torch.h> or aoti_torch/utils.h): those
+# headers hard-#error when TORCH_TARGET_VERSION is defined. The reference tests
+# are such targets (they load .pt fixtures via torch::pickle_load and bridge
+# aten<->stable), so they are deliberately left off this list.
+function(fbwp_target_stable_abi target)
+    target_compile_definitions(${target} PRIVATE
+        TORCH_TARGET_VERSION=${FBWP_TORCH_TARGET_VERSION})
+endfunction()
+
 # ---------- Smoke test executable ----------
 add_executable(check_build src/check_build.cpp)
 target_link_libraries(check_build ${TORCH_LIBRARIES})
+
+# ---------- Stable-ABI helpers self-test ----------
+# Exercises include/stable_ops.hpp (the dispatch helpers used by the migration).
+# Uses only the stable/headeronly headers plus the dispatcher shim symbols in
+# libtorch; not linked against fbwp.
+add_executable(test_stable_ops tests/test_stable_ops.cpp)
+target_include_directories(test_stable_ops PRIVATE include)
+target_link_libraries(test_stable_ops ${TORCH_LIBRARIES})
+fbwp_target_stable_abi(test_stable_ops)
+add_test(NAME test_stable_ops COMMAND test_stable_ops)
 
 # ---------- Library ----------
 add_library(fbwp src/wavelet.cpp src/sparse_math.cpp src/matrix_build.cpp src/orthogonalize.cpp src/transform.cpp)
 set_target_properties(fbwp PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(fbwp PUBLIC include)
 target_link_libraries(fbwp ${TORCH_LIBRARIES})
+# fbwp is stable-ABI: pin the visible torch surface to the 2.10 floor so the
+# library cannot silently depend on a newer stable API than it targets. This is
+# PRIVATE (not PUBLIC) on purpose: the floor applies to fbwp's own translation
+# units, but must not be forced onto consumers that use the full ATen API (the
+# reference tests). Stable-only consumers opt in via fbwp_target_stable_abi().
+fbwp_target_stable_abi(fbwp)
 
 # ---------- Bindings ----------
 if(BUILD_PYTHON_BINDINGS)
@@ -73,16 +111,22 @@ endif()
 enable_testing()
 add_test(NAME check_build COMMAND check_build)
 
+# Unit tests are stable-ABI-only (they use tests/stable_test_util.hpp, never the
+# full ATen API), so they build under the version floor. Reference tests below
+# are intentionally NOT marked stable — they need the full ATen API.
 add_executable(test_wavelet tests/test_wavelet.cpp)
 target_link_libraries(test_wavelet fbwp)
+fbwp_target_stable_abi(test_wavelet)
 add_test(NAME test_wavelet COMMAND test_wavelet)
 
 add_executable(test_sparse_math tests/test_sparse_math.cpp)
 target_link_libraries(test_sparse_math fbwp)
+fbwp_target_stable_abi(test_sparse_math)
 add_test(NAME test_sparse_math COMMAND test_sparse_math)
 
 add_executable(test_matrix_build tests/test_matrix_build.cpp)
 target_link_libraries(test_matrix_build fbwp)
+fbwp_target_stable_abi(test_matrix_build)
 add_test(NAME test_matrix_build COMMAND test_matrix_build)
 
 add_executable(test_matrix_build_reference tests/test_matrix_build_reference.cpp)
@@ -94,6 +138,7 @@ add_test(NAME test_matrix_build_reference COMMAND test_matrix_build_reference)
 
 add_executable(test_orthogonalize tests/test_orthogonalize.cpp)
 target_link_libraries(test_orthogonalize fbwp)
+fbwp_target_stable_abi(test_orthogonalize)
 add_test(NAME test_orthogonalize COMMAND test_orthogonalize)
 
 add_executable(test_boundary_build_reference tests/test_boundary_build_reference.cpp)
@@ -105,6 +150,7 @@ add_test(NAME test_boundary_build_reference COMMAND test_boundary_build_referenc
 
 add_executable(test_transform tests/test_transform.cpp)
 target_link_libraries(test_transform fbwp)
+fbwp_target_stable_abi(test_transform)
 add_test(NAME test_transform COMMAND test_transform)
 
 add_executable(test_transform_reference tests/test_transform_reference.cpp)
