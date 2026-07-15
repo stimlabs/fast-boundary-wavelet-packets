@@ -100,8 +100,14 @@ if(BUILD_PYTHON_BINDINGS)
     set_target_properties(fbwp_python PROPERTIES
         OUTPUT_NAME fbwp
         INSTALL_RPATH "$ORIGIN/torch/lib")
-    target_include_directories(fbwp_python PUBLIC include)
+    target_include_directories(fbwp_python PUBLIC include bindings)
     target_link_libraries(fbwp_python PRIVATE fbwp ${TORCH_LIBRARIES} ${TORCH_PYTHON_LIBRARY})
+
+    # torch_library.cpp is pure stable-ABI (STABLE_TORCH_LIBRARY), so it builds
+    # under the version floor. python_bindings.cpp uses pybind/full ATen and must
+    # NOT get the flag (TORCH_TARGET_VERSION hard-#errors against <torch/torch.h>).
+    set_source_files_properties(bindings/torch_library.cpp PROPERTIES
+        COMPILE_DEFINITIONS TORCH_TARGET_VERSION=${FBWP_TORCH_TARGET_VERSION})
 
     install(TARGETS fbwp_python LIBRARY DESTINATION .)
     install(FILES stubs/fbwp.pyi DESTINATION . RENAME fbwp.pyi)
