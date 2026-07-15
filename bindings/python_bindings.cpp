@@ -1,11 +1,59 @@
+#include "stable_aten_bridge.hpp"
 #include "wrappers.hpp"
 
 #include <torch/extension.h>
 
 using namespace fbwp_bindings;
 
+namespace {
+
+// pybind wrappers: at::Tensor at the Python boundary, bridged to the stable
+// core (which speaks torch::stable::Tensor).
+
+at::Tensor forward_wrapper(
+    at::Tensor const& input_signal,
+    std::string const& wavelet_name,
+    int64_t dim,
+    int64_t max_level,
+    std::string const& orth_method) {
+    return to_aten(forward_1d(
+        to_stable(input_signal), wavelet_name, dim, max_level, orth_method));
+}
+
+at::Tensor inverse_wrapper(
+    at::Tensor const& leaf_coeffs,
+    std::string const& wavelet_name,
+    int64_t dim,
+    int64_t max_level,
+    std::string const& orth_method) {
+    return to_aten(inverse_1d(
+        to_stable(leaf_coeffs), wavelet_name, dim, max_level, orth_method));
+}
+
+at::Tensor forward_2d_wrapper(
+    at::Tensor const& input_signal,
+    std::string const& wavelet_name,
+    std::vector<int64_t> dims,
+    int64_t max_level,
+    std::string const& orth_method) {
+    return to_aten(forward_2d(
+        to_stable(input_signal), wavelet_name, dims, max_level, orth_method));
+}
+
+at::Tensor inverse_2d_wrapper(
+    at::Tensor const& leaf_coeffs,
+    std::string const& wavelet_name,
+    std::vector<int64_t> dims,
+    int64_t max_level,
+    std::string const& orth_method) {
+    return to_aten(inverse_2d(
+        to_stable(leaf_coeffs), wavelet_name, dims, max_level, orth_method));
+}
+
+}  // namespace
+
 PYBIND11_MODULE(fbwp, m) {
-    m.doc() = "Fast boundary wavelet packets — C++ / LibTorch implementation";
+    m.doc() = "Fast boundary wavelet packets (fbwp)";
 
     m.def("wavelet_packet_forward_1d", &forward_wrapper,
           "Forward 1-D wavelet packet transform",
