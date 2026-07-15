@@ -119,6 +119,56 @@ Both approaches yield valid orthogonal analysis matrices with perfect reconstruc
 | ![1-D benchmark](benchmarks/results_1d_64b_ec08c1f_db3.png) | ![2-D benchmark](benchmarks/results_2d_64b_ec08c1f_db3.png) |
 
 
+## Installation
+
+`fbwp` ships as a Python package exposing the transform as PyTorch operators. The
+compiled library is built against the **LibTorch stable ABI** and links **no**
+libtorch: it resolves torch symbols at load time against whatever torch is
+already imported in your process. One installed wheel therefore works against a
+**CPU or CUDA** torch build without a rebuild — you choose the variant, `fbwp`
+adapts.
+
+### Requirements
+
+* **Python** ≥ 3.11
+* **PyTorch** ≥ 2.10 (any variant: CPU or CUDA)
+
+### Install
+
+```bash
+pip install "git+https://github.com/stimlabs/fast-boundary-wavelet-packets.git"
+# or, with uv:
+uv add "git+https://github.com/stimlabs/fast-boundary-wavelet-packets.git"
+```
+
+torch is pulled automatically as a runtime dependency. Building from source
+additionally needs torch's headers at build time; with build isolation this is
+handled for you, otherwise pre-install torch and pass `--no-build-isolation`.
+
+### Usage
+
+```python
+import torch
+import fbwp
+
+# 1-D forward: [batch, N] -> [batch, L, N], one row per decomposition level.
+x = torch.randn(5, 64, dtype=torch.float64)
+L = fbwp.compute_max_level(64, dec_len=4)          # feasible level count for db2
+coeffs = fbwp.wavelet_packet_forward_1d(x, "db2", dim=-1, max_level=L, orth_method="qr")
+
+# Inverse from the leaf level (the last row along the scale dimension).
+leaf = coeffs[:, L - 1, :]
+recon = fbwp.wavelet_packet_inverse_1d(leaf, "db2", dim=-1, max_level=L, orth_method="qr")
+assert torch.allclose(recon, x)                    # perfect reconstruction
+
+# 2-D (separable) forward/inverse work the same way with `dims=(-2, -1)`.
+```
+
+Available operators: `wavelet_packet_forward_1d`, `wavelet_packet_inverse_1d`,
+`wavelet_packet_forward_2d`, `wavelet_packet_inverse_2d`, and `compute_max_level`
+(also registered on the dispatcher as `torch.ops.fbwp.*`). `orth_method` selects
+the boundary orthogonalization, `"qr"` or `"gramschmidt"`.
+
 ## Development Setup
 
 ### Prerequisites
