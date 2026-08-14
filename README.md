@@ -145,6 +145,22 @@ torch is pulled automatically as a runtime dependency. Building from source
 additionally needs torch's headers at build time; with build isolation this is
 handled for you, otherwise pre-install torch and pass `--no-build-isolation`.
 
+### Developing locally
+
+The steps above are for consuming `fbwp` as a package. Working inside this
+repo (e.g. running Pythons scripts) is a separate path: `uv sync --extra dev` 
+only installs the `dev` dependencies into `.venv`; it does **not** build or 
+install `fbwp` itself, so `import fbwp` will fail with a missing-`libfbwp_ops`
+error until you run:
+
+```bash
+source .venv/bin/activate && make build BUILD_PYTHON_BINDINGS=1
+```
+
+This drives the same CMake/scikit-build-core path as the packaged install, but
+places `libfbwp_ops` directly next to `python/fbwp/__init__.py` in your working
+tree instead of into a wheel.
+
 ### Usage
 
 ```python
