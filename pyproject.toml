@@ -47,3 +47,9 @@ wheel.packages = ["python/fbwp"]
 # entry for torch here would propagate to path/git consumers and force a variant
 # on them (e.g. pinning CPU, which then conflicts with a consumer that routes
 # torch to a CUDA index). The consuming project owns the torch variant choice.
+
+[tool.uv]
+# Don't let `uv sync` install fbwp itself (editable or otherwise): its editable
+# finder redirects imports straight to python/fbwp/, shadowing the compiled
+# libfbwp_ops that `make build BUILD_PYTHON_BINDINGS=1` places in site-packages.
+package = false
