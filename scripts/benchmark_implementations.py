@@ -3,6 +3,7 @@
 import argparse
 import json
 import platform
+import subprocess
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -12,6 +13,16 @@ import fbwp
 import ptwt
 import pywt
 import torch
+
+
+def git_commit() -> str | None:
+    """Return the current git commit hash, or None if unavailable."""
+    try:
+        return subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=Path(__file__).parent, text=True,
+        ).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
 
 # tolerances from https://docs.pytorch.org/docs/stable/testing.html
 TOLERANCES: dict[torch.dtype, tuple[float, float]] = {
@@ -224,7 +235,9 @@ def main(
     benchmark = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "platform": platform.platform(),
+        "python_version": platform.python_version(),
         "torch_version": torch.__version__,
+        "git_commit": git_commit(),
         "config": {
             "wavelets": wavelets,
             "input_shapes": [list(s) for s in input_shapes],
@@ -240,6 +253,9 @@ def main(
     }
 
     if output_file is not None:
+        commit = benchmark["git_commit"]
+        if commit is not None:
+            output_file = output_file.with_stem(f"{output_file.stem}_{commit[:7]}")
         with output_file.open("w") as f:
             json.dump(benchmark, f, indent=2)
         print(f"results saved to {output_file!s}")
