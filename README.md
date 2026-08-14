@@ -116,7 +116,7 @@ Both approaches yield valid orthogonal analysis matrices with perfect reconstruc
 
 |                       1-D (batch=64)                        |                       2-D (batch=64)                        |
 |:-----------------------------------------------------------:|:-----------------------------------------------------------:|
-| ![1-D benchmark](benchmarks/results_1d_64b_ec08c1f_db3.png) | ![2-D benchmark](benchmarks/results_2d_64b_ec08c1f_db3.png) |
+| ![1-D benchmark](benchmarks/results_1d_64b_0dbbd94_db3.png) | ![2-D benchmark](benchmarks/results_2d_64b_0dbbd94_db3.png) |
 
 
 ## Installation
